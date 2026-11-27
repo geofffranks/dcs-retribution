@@ -236,7 +236,7 @@ local function build_dispatcher(coalition_name, records)
     local engagement_range_nm = tonumber(records[1].engagementRangeNm) or 60
 
     -- Assemble the dispatcher once the mission's groups have registered.
-    mist.scheduleFunction(function()
+    timer.scheduleFunction(function()
         local detection_prefixes = ewr_group_names(coalition_name)
 
         if #detection_prefixes == 0 then
@@ -402,8 +402,8 @@ local function refresh_survivors()
         end
     end
 
-    -- Self-reschedule (one-shot mist pattern, same as write_state_error_handling)
-    mist.scheduleFunction(refresh_survivors, {}, timer.getTime() + REFRESH_INTERVAL)
+    -- Self-reschedule as a one-shot DCS timer, as in write_state_error_handling.
+    timer.scheduleFunction(refresh_survivors, {}, timer.getTime() + REFRESH_INTERVAL)
 end
 
 if dcsRetribution.Intercept then
@@ -415,7 +415,7 @@ if dcsRetribution.Intercept then
     -- The registry is populated by the deferred build (BUILD_DELAY in); start the
     -- survivor poll well after that and after the dispatcher FSM auto-start.
     if #blue > 0 or #red > 0 then
-        mist.scheduleFunction(refresh_survivors, {}, timer.getTime() + 15)
+        timer.scheduleFunction(refresh_survivors, {}, timer.getTime() + 15)
     end
 end
 

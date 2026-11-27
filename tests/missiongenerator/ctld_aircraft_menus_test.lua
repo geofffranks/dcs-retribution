@@ -5,8 +5,8 @@
 -- with a distinct callsign-labelled submenu per active, eligible aircraft, and
 -- every aircraft-dependent command bound to that aircraft's exact unit name.
 --
--- The harness stubs only the DCS mission scripting environment (Unit, Group,
--- missionCommands, mist, trigger, ...). Menu builders AND the captured F10
+-- The harness stubs only the DCS/MOOSE mission scripting environment (Unit,
+-- Group, missionCommands, coalition, trigger, ...). Menu builders AND the captured F10
 -- callbacks are the production functions: scenarios click recorded callbacks
 -- against real ctld.* state (troops, crates, beacons, menus) and assert on the
 -- side effects visible in the stubbed DCS API. No production function is
@@ -88,8 +88,9 @@ local user_flag_actions  -- trigger.action.setUserFlag captures
 local removed_flag_group -- trigger.action.setGroupAIOff captures
 local player_units       -- side -> list of player units for coalition.getPlayers
 local units_by_name      -- DCS unit name -> unit stub (simulates live objects)
-local mist_units_by_id   -- unit id -> mist DB entry { groupId = ... }
-local mist_groups_by_id  -- unused bookkeeping kept for clarity of shape
+local groups_by_name     -- DCS group name -> live group stub
+local groups_by_id       -- DCS group id -> live group stub
+local next_dynamic_group_id -- ids assigned by DCS when coalition.addGroup omits one
 local destroyed_units    -- names of stubs whose :destroy() was called
 local trigger_zones      -- name -> { point = { x, y, z }, radius = n }
 local env_error_calls    -- env.error messages (production error reports)
@@ -116,6 +117,7 @@ local function make_unit(opts)
 
     function unit:getName() return self.name end
     function unit:getID() return self.id end
+    function unit:getGroup() return groups_by_id[self.groupId] end
     function unit:getNumber() return self.number end
     function unit:getTypeName() return self.type end
     function unit:getCoalition() return self.coalition_side end
@@ -146,49 +148,35 @@ local function make_unit(opts)
     return unit
 end
 
--- Registers a unit stub as the current world object with its DCS name and its
--- mist group id so Unit.getByName / ctld.getGroupId resolve it.
+-- Registers a unit stub as a current DCS world object. The unit's native
+-- getGroup() method supplies its parent group to the real RetUtils lookup.
+
+local function register_group(group_id, group_name)
+    local group = {
+        id = group_id,
+        name = group_name or ("Group " .. tostring(group_id)),
+        units = {},
+    }
+    function group:getName() return self.name end
+    function group:getID() return self.id end
+    function group:getCoalition() return self.coalition or 2 end
+    function group:getUnits() return self.units end
+    function group:getUnit(index) return self.units[index] end
+    groups_by_id[group_id] = group
+    groups_by_name[group.name] = group
+    return group
+end
 
 local function register_unit(unit)
     local previous = units_by_name[unit.name]
     units_by_name[unit.name] = unit
-    if unit.id ~= nil then
-        mist_units_by_id[unit.id] = { groupId = unit.groupId, name = unit.name }
+    if unit.groupId ~= nil and groups_by_id[unit.groupId] == nil then
+        register_group(unit.groupId)
     end
     return unit, previous
 end -- registered unit returns (unit, previous) for replacement scenarios
 
 -- Stub environment installation (globals the production script closes over) ----
-
-local function spawn_units_from_group_description(group)
-    -- Simulates mist.dynAdd: materialize a group by name and every unit
-    -- description it carries as world objects mirroring spawn points.
-    local live = {
-        name = group.name,
-        id = group.name,
-        units = {},
-    }
-    function live:getName() return self.name end
-    function live:getID() return self.id end
-    function live:getCoalition() return self.coalition or 2 end
-    function live:getUnits() return self.units end
-    function live:getUnit(index) return self.units[index] end
-
-    for index, description in ipairs(group.units) do
-        local object = make_unit({
-            id = description.unitId,
-            name = description.name,
-            type = description.type,
-            point = { x = description.x or 0, y = 0, z = description.y or 0 },
-        })
-        object.spawned = true
-        register_unit(object)
-        live.units[index] = object
-    end
-
-    mist_groups_by_id[group.name] = live
-    return live
-end
 
 local function remove_menu_records(groupId, path)
     -- Mirrors DCS: removes the item at the path and every descendant record.
@@ -260,8 +248,9 @@ local function install_globals()
     env_error_calls = {}
     player_units = {}
     units_by_name = {}
-    mist_units_by_id = {}
-    mist_groups_by_id = {}
+    groups_by_name = {}
+    groups_by_id = {}
+    next_dynamic_group_id = 10000
     destroyed_units = {}
     smoke_actions = {}
     user_flag_actions = {}
@@ -281,8 +270,8 @@ local function install_globals()
     }
 
     Group = {
-        Category = { GROUND = 1, AIRPLANE = 2, HELICOPTER = 3 },
-        getByName = function(name) return mist_groups_by_id[name] end,
+        Category = { GROUND = 1, AIRPLANE = 2, HELICOPTER = 3, SHIP = 4, TRAIN = 5 },
+        getByName = function(name) return groups_by_name[name] end,
     }
 
     StaticObject = {
@@ -347,6 +336,40 @@ local function install_globals()
 
     coalition = {
         getPlayers = function(side) return player_units[side] end,
+        getCountryCoalition = function(country_id) return country_id end,
+        addGroup = function(country_id, category_id, description)
+            if description.groupId == nil then
+                next_dynamic_group_id = next_dynamic_group_id + 1
+                description.groupId = next_dynamic_group_id
+            end
+            local group = register_group(description.groupId, description.name)
+            group.coalition = country_id
+            for _, unit_data in ipairs(description.units) do
+                local object = make_unit({
+                    id = unit_data.unitId,
+                    name = unit_data.name,
+                    type = unit_data.type,
+                    point = { x = unit_data.x or 0, y = unit_data.alt or 0, z = unit_data.y or 0 },
+                    group = description.groupId,
+                    side = country_id,
+                    country = country_id,
+                })
+                register_unit(object)
+                group.units[#group.units + 1] = object
+            end
+            return group
+        end,
+        addStaticObject = function(country_id, description)
+            local object = make_unit({
+                id = description.name,
+                name = description.name,
+                type = description.type,
+                point = { x = description.x, y = 0, z = description.y },
+                country = country_id,
+            })
+            register_unit(object)
+            return object
+        end,
     }
 
     trigger = {
@@ -376,46 +399,43 @@ local function install_globals()
 
     land = {
         getHeight = function() return 0 end,
+        SurfaceType = { LAND = 1, SHALLOW_WATER = 2, WATER = 3, ROAD = 4, RUNWAY = 5 },
+        getSurfaceType = function() return 1 end,
     }
 
-    mist = {
-        DBs = { unitsById = mist_units_by_id },
-        dynAdd = function(group)
-            return spawn_units_from_group_description(group)
+    country = { id = { BLUE = 2, RED = 1, NEUTRAL = 0 } }
+    _DATABASE = {
+        Templates = { Groups = {}, Units = {} },
+        Spawn = function(_, description)
+            return coalition.addGroup(description.CountryID, description.CategoryID, description)
         end,
-        dynAddStatic = function(staticDescription)
-            local object = make_unit({
-                id = staticDescription.name,
-                name = staticDescription.name,
-                type = staticDescription.type or "Container red 1",
-                point = { x = staticDescription.x or 0, y = 0, z = staticDescription.y or 0 },
-            })
-            register_unit(object)
-            return { name = staticDescription.name }
-        end,
-        vec = {
-            mag = function(v) return math.sqrt((v.x or 0) ^ 2 + (v.y or 0) ^ 2 + (v.z or 0) ^ 2) end,
-        },
-        utils = {
-            deepCopy = function(value)
-                if type(value) ~= "table" then
-                    return value
-                end
-                local copy = {}
-                for key, item in pairs(value) do
-                    copy[key] = mist.utils.deepCopy(item)
-                end
-                return copy
-            end,
-            round = function(n) return math.floor(n + 0.5) end,
-        },
-        ground = {
-            buildWP = function(point, _kind, _speed)
-                return { x = point.x, z = point.z }
-            end,
-        },
+        AddStatic = function() end,
     }
-
+    local function deep_copy(value)
+        if type(value) ~= "table" then
+            return value
+        end
+        local copy = {}
+        for key, item in pairs(value) do
+            copy[deep_copy(key)] = deep_copy(item)
+        end
+        return copy
+    end
+    UTILS = {
+        DeepCopy = deep_copy,
+        Round = function(n) return math.floor(n + 0.5) end,
+        MpsToKmph = function(speed) return speed * 3.6 end,
+        VecNorm = function(vector)
+            return math.sqrt((vector.x or 0) ^ 2 + (vector.y or 0) ^ 2 + (vector.z or 0) ^ 2)
+        end,
+    }
+    COORDINATE = {
+        NewFromVec2 = function(_, point)
+            return { WaypointGround = function(_, speed, formation)
+                return { x = point.x, y = point.y, speed = speed, formation = formation }
+            end }
+        end,
+    }
     World = {}
 end
 
@@ -1233,7 +1253,9 @@ local function test_lifecycle_death_replacement_and_group_change()
     -- + fresh tree under the new group, and the old group keeps ONLY its
     -- surviving aircraft
     replacement_object.groupId = 101
-    mist_units_by_id[replacement_object.id] = { groupId = 101, name = replacement_object.name }
+    if groups_by_id[101] == nil then
+        register_group(101)
+    end
     run_menu_scan()
     local roots101 = find_roots_named("CTLD", 101)
     check_equal(#roots101, 1, "changed group identity gets its own CTLD root")
@@ -1637,6 +1659,7 @@ end
 
 install_globals()
 
+assert(loadfile("resources/plugins/base/retribution_utils.lua"))()
 assert(loadfile(SCRIPT))()
 
 local TESTS = {
@@ -1663,7 +1686,8 @@ end
 if scenario_failures > 0 then
     print(string.format("FAILED - %d/%d scenarios failed (%d passing assertions): %s",
         scenario_failures, #TESTS, passed, table.concat(failed_names, ", ")))
-    os.exit(1)
+    error(string.format("%d/%d scenarios failed: %s",
+        scenario_failures, #TESTS, table.concat(failed_names, ", ")))
 end
 
 print(string.format("ok - %d assertions across %d scenarios", passed, #TESTS))

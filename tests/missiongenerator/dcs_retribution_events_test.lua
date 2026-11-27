@@ -28,12 +28,17 @@ local world_events = {
 
 local event_handler
 
--- Install the mocked DCS/mist globals the script closes over, then load it.
+-- Install the mocked DCS globals the script closes over, then load it.
 -- The script writes its state file through debriefing_file_location, which
 -- discoverDebriefingFilePath() resolves from dcsRetribution.installPath.
 local function setup(tmp_dir)
     event_handler = nil
-    world = { event = world_events }
+    world = {
+        event = world_events,
+        addEventHandler = function(handler)
+            event_handler = handler
+        end,
+    }
     mist = {
         Logger = {
             new = function()
@@ -41,13 +46,9 @@ local function setup(tmp_dir)
             end,
         },
         message = { add = function() end },
-        addEventHandler = function(fn)
-            event_handler = fn
-        end,
         getHeading = function()
             return 0
         end,
-        scheduleFunction = function() end,
         DBs = { groupsById = {} },
     }
     timer = {
@@ -55,6 +56,11 @@ local function setup(tmp_dir)
             return 1000
         end,
         scheduleFunction = function() end,
+    }
+    TIMER = {
+        New = function()
+            return { Start = function() end }
+        end,
     }
     env = { info = function() end, warning = function() end }
     Group = { getByName = function() return nil end }
@@ -85,13 +91,13 @@ local function aircraft(name, x, z)
 end
 
 local function eject(aircraft_unit)
-    event_handler({ id = world.event.S_EVENT_EJECTION, initiator = aircraft_unit })
+    event_handler:onEvent({ id = world.event.S_EVENT_EJECTION, initiator = aircraft_unit })
 end
 
 -- The parachutist touches down at (x, z); `place_unit` is the aircraft DCS
 -- attributes the landing to, or nil when the engine provides no identity.
 local function parachute_lands(x, z, place_unit)
-    event_handler({
+    event_handler:onEvent({
         id = world.event.S_EVENT_LANDING_AFTER_EJECTION,
         initiator = {
             getPoint = function()
