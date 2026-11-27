@@ -53,6 +53,9 @@
 * **[UX]** Add the ability to filter campaigns by version, map, and performance
 * **[Engine]** Bump campaign version to 10.9 for motorpool support
 * **[Modding]** Update UH-60L mod to v2.1.5 including MH-60L DAP
+* **[Plugins]** MIST has been removed. The base scripts, CTLD, Skynet IADS, Dismounts, EW Script, EWRS and the Pretense scripts now run on MOOSE plus a small shared helper (`retribution_utils.lua`). Pretense missions now load MOOSE and no longer block MOOSE-based plugins; Pretense's SEAD and CSAR mission classes were renamed so they no longer replace MOOSE's classes of the same name. Coordinate read-outs from CTLD and Pretense use MOOSE's formatting (degree signs, zero-padded degrees, truncated rather than rounded MGRS digits).
+* **[Mission Generator]** Units moved off water (or ships moved off land) at mission start now keep their original route, waypoint tasks and late-activation state.
+* **[Performance]** Generated missions no longer run MIST's scheduler or maintain its unit database. Skynet IADS queries each radar contact's description once per update, base-capture triggers check their flag before scanning ground units, and Pretense looks up trigger zones from an index.
 
 ## Fixes
 * **[Mission Generation]** Fix mission generation dying on "Duplicate convoy unit": convoy and cargo-ship names no longer reset each turn onto a convoy still in transit.
