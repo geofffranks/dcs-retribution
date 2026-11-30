@@ -2,37 +2,53 @@ name: Tests
 on: workflow_call
 jobs:
   python-tests:
-    name: Python tests
-    runs-on: windows-latest
+    # Keep the existing Windows check context for branch protection.
+    name: ${{ matrix.os == 'windows-latest' && 'Python tests' || 'Tests (Linux x86-64)' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
 
+      - name: Install headless Qt system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libglib2.0-0t64 libxkbcommon0
+
       - name: Set up Python environment
         uses: ./.github/actions/setup-liberation-python
-
-      - name: run tests
-        run: |
-          ./venv/scripts/activate
-          pytest --cov --cov-report=xml tests
-
-      - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v3
-
-  ts-tests:
-    name: Typescript tests
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
 
       - name: Set up JS environment
         uses: ./.github/actions/setup-liberation-js
 
-      - name: run tests
-        run: |
-          cd client
-          npm test -- --coverage
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\venv\Scripts\python.exe scripts/run_tests.py --coverage
+
+      - name: Run tests (Linux)
+        if: runner.os == 'Linux'
+        run: ./venv/bin/python scripts/run_tests.py
 
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v3
+        if: runner.os == 'Windows'
+        uses: codecov/codecov-action@v5
+        with:
+          files: coverage.xml,client/coverage/lcov.info
+          disable_search: true
+
+  ts-tests:
+    # Retain the previous check context without running Jest a second time.
+    name: Typescript tests
+    runs-on: ubuntu-latest
+    needs: python-tests
+    if: ${{ always() }}
+    steps:
+      - name: Require the unified test matrix to pass
+        if: needs.python-tests.result != 'success'
+        run: exit 1

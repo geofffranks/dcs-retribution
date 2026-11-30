@@ -10,8 +10,15 @@ runs:
         cache: npm
         cache-dependency-path: client/package-lock.json
 
-    - name: npm ci
+    - name: npm ci (Windows)
+      if: runner.os == 'Windows'
       shell: powershell
       run: |
         cd client
         npm ci
+
+    - name: npm ci (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      working-directory: client
+      run: npm ci

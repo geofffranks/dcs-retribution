@@ -9,13 +9,22 @@ runs:
         python-version: "3.11"
         cache: pip
 
-    - name: Install environment
+    - name: Install environment (Windows)
+      if: runner.os == 'Windows'
       shell: powershell
       run: |
         python -m venv ./venv
 
-    - name: Install dependencies
+    - name: Install dependencies (Windows)
+      if: runner.os == 'Windows'
       shell: powershell
       run: |
         ./venv/scripts/activate
         python -m pip install -r requirements.txt
+
+    - name: Install environment and dependencies (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        python -m venv ./venv
+        ./venv/bin/python -m pip install -r requirements.txt
