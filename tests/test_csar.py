@@ -2043,7 +2043,7 @@ def test_csar_generator_skips_disabled_coalition() -> None:
 
 
 def test_generate_csar_data_serializes_and_evaluates() -> None:
-    import lupa
+    from lupa.lua51 import LuaRuntime
 
     from game.missiongenerator.luagenerator import LuaData, LuaGenerator
     from game.missiongenerator.missiondata import CsarPilotGroupInfo, MissionData
@@ -2096,10 +2096,11 @@ def test_generate_csar_data_serializes_and_evaluates() -> None:
     generator.generate_csar_data(lua_data)
     serialized = lua_data.serialize()
 
-    # The serialized table must round-trip through a real Lua interpreter with the
-    # flags, downed pilot and rescue whitelist intact (LuaData silently drops
-    # scalar keys on a node that also has children, so this pins the workaround).
-    runtime = lupa.LuaRuntime()
+    # The serialized table must round-trip through a real Lua interpreter —
+    # Lua 5.1, the runtime DCS ships — with the flags, downed pilot and rescue
+    # whitelist intact (LuaData silently drops scalar keys on a node that also
+    # has children, so this pins the workaround).
+    runtime = LuaRuntime()
     runtime.execute(serialized)
     csar = runtime.globals().dcsRetribution.CSAR
     assert csar.blueEnabled == "true"

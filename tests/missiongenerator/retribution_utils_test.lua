@@ -1,8 +1,9 @@
 -- retribution_utils_test.lua
 --
 -- Standalone unit test for resources/plugins/base/retribution_utils.lua under a
--- mocked DCS/MOOSE environment. Run by tests/missiongenerator/
--- test_lua_plugin_scripts.py (through lupa), or locally with:
+-- mocked DCS/MOOSE environment.
+-- Run through `python scripts/run_tests.py --stage lua` (lupa Lua 5.1),
+-- or run this script directly from the repository root:
 --
 --   lua    tests/missiongenerator/retribution_utils_test.lua
 --   luajit tests/missiongenerator/retribution_utils_test.lua

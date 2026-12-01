@@ -34,7 +34,8 @@
 --   7. real crate spawn/load callbacks load exactly the nearby crate into
 --      exactly the targeted helicopter.
 --
--- Not run by CI (CI has no Lua); run locally with:
+-- Run through `python scripts/run_tests.py --stage lua` (lupa Lua 5.1),
+-- or run this script directly from the repository root:
 --
 --   lua    tests/missiongenerator/ctld_aircraft_menus_test.lua
 --   luajit tests/missiongenerator/ctld_aircraft_menus_test.lua

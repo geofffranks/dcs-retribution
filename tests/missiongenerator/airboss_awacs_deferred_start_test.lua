@@ -8,7 +8,8 @@
 -- callback must hand carrier A the tanker object the event fires on (self),
 -- never whatever the shared global happens to point at by then.
 --
--- Not run by CI (CI has no Lua). Run locally with:
+-- Run through `python scripts/run_tests.py --stage lua` (lupa Lua 5.1),
+-- or run this script directly from the repository root:
 --   lua    tests/missiongenerator/airboss_awacs_deferred_start_test.lua
 --   luajit tests/missiongenerator/airboss_awacs_deferred_start_test.lua
 

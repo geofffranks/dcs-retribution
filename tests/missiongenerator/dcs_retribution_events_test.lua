@@ -9,7 +9,8 @@
 -- own (safe, at-ejection) coordinates, and a landing with no identifiable
 -- aircraft mutates nothing.
 --
--- Not run by CI (CI has no Lua). Run locally with:
+-- Run through `python scripts/run_tests.py --stage lua` (lupa Lua 5.1),
+-- or run this script directly from the repository root:
 --   lua    tests/missiongenerator/dcs_retribution_events_test.lua
 --   luajit tests/missiongenerator/dcs_retribution_events_test.lua
 

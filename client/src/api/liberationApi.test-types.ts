@@ -1,3 +1,7 @@
+// Type-only assertions. The `.test-types.ts` suffix keeps CRA's Jest
+// (`*.test.ts` testMatch) from collecting a file that has no runtime tests;
+// the production TypeScript build (tsc over src/) still checks the
+// assertions below, including the @ts-expect-error line.
 import { Tgo } from "./_liberationApi";
 
 // The backend serializes Optional[tuple[str, str]] as a two-string tuple.

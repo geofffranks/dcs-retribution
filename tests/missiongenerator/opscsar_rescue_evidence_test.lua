@@ -28,7 +28,8 @@
 -- hover-only missions; a survivor killed during the wait (event path and
 -- disappearance poll) is never credited, while a silent embark still is.
 --
--- Not run by CI (CI has no Lua). Run locally with:
+-- Run through `python scripts/run_tests.py --stage lua` (lupa Lua 5.1),
+-- or run this script directly from the repository root:
 --   lua    tests/missiongenerator/opscsar_rescue_evidence_test.lua
 --   luajit tests/missiongenerator/opscsar_rescue_evidence_test.lua
 

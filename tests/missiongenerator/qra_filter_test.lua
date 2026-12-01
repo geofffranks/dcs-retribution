@@ -7,7 +7,8 @@
 -- CAP/sweep/escort/intercept/SEAD/CAS/DEAD/Air Assault/support, based on the
 -- DCS group name.
 --
--- Not run by CI (CI has no Lua). Run locally with:
+-- Runs in CI through the unified Lua stage (tests/missiongenerator/
+-- test_lua_scripts.py, lupa Lua 5.1). Also runnable standalone with:
 --   lua    tests/missiongenerator/qra_filter_test.lua
 --   luajit tests/missiongenerator/qra_filter_test.lua
 
@@ -130,8 +131,10 @@ end
 
 if failures == 0 then
     print("OK: all QRA filter assertions passed")
-    os.exit(0)
 else
-    print(string.format("%d assertion(s) failed", failures))
-    os.exit(1)
+    -- Raise instead of os.exit: the pytest Lua harness runs this script
+    -- in-process, and an ordinary Lua error (lupa LuaError, non-zero exit
+    -- for standalone lua/luajit) reports the failure without killing the
+    -- surrounding test run.
+    error(string.format("%d assertion(s) failed", failures), 0)
 end
