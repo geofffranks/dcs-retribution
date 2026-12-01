@@ -1,10 +1,10 @@
 -- land_relocate_test.lua
 --
 -- Standalone unit test for resources/plugins/base/land_relocate.lua under a
--- mocked DCS/MOOSE environment. Not run by CI (CI has no Lua); run locally with:
+-- mocked DCS/MOOSE environment. CI runs it via pytest under Lua 5.1.
+-- From the repository root, run the Lua stage with:
 --
---   lua    tests/missiongenerator/land_relocate_test.lua
---   luajit tests/missiongenerator/land_relocate_test.lua
+--   python scripts/run_tests.py --stage lua
 --
 -- Mirrors the in-DCS acceptance scenarios for the naval relocation mirror of
 -- water_relocate.lua: beached ships move to deep water, ships already afloat are

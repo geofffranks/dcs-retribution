@@ -84,6 +84,10 @@ Tutorials, contributors and developer's guides are available in the project's
 (Some historical information is also availabe on
 [Liberation's Wiki](https://github.com/dcs-liberation/dcs_liberation/wiki/))
 
+## Developer tests
+
+Run `python scripts/run_tests.py` for the default automated suite on Windows or Linux, no DCS installation required. See [test setup and stage selection](docs/dev/testing.md).
+
 ## Special Thanks
 
 First, a big thanks to shdwp, for starting the original DCS Liberation project. 
