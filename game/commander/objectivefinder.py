@@ -8,6 +8,7 @@ from random import randint
 from typing import TYPE_CHECKING, TypeVar
 
 from game.ato.closestairfields import ClosestAirfields, ObjectiveDistanceCache
+from game import fog
 from game.theater import (
     Airfield,
     ControlPoint,
@@ -49,6 +50,18 @@ class ObjectiveFinder:
         self.game = game
         self.is_player = is_player
 
+    def _target_visible_to_planner(self, ground_object: MissionTarget) -> bool:
+        """True when this planner may select the target.
+
+        The player coalition's automatic target selection uses known targets
+        only while campaign fog is enabled: hidden locations cannot leak into
+        an automatically planned attack package. The enemy coalition's planner
+        keeps true knowledge; enemy AI is unchanged by fog.
+        """
+        if not self.is_player.is_blue:
+            return True
+        return fog.mission_target_known(self.game, ground_object)
+
     def enemy_air_defenses(self) -> Iterator[IadsGroundObject]:
         """Iterates over all enemy SAM sites."""
         for cp in self.enemy_control_points():
@@ -57,7 +70,8 @@ class ObjectiveFinder:
                     continue
 
                 if isinstance(ground_object, IadsGroundObject):
-                    yield ground_object
+                    if self._target_visible_to_planner(ground_object):
+                        yield ground_object
 
     def enemy_ships(self) -> Iterator[NavalGroundObject]:
         for cp in self.enemy_control_points():
@@ -68,7 +82,8 @@ class ObjectiveFinder:
                 if ground_object.is_dead:
                     continue
 
-                yield ground_object
+                if self._target_visible_to_planner(ground_object):
+                    yield ground_object
 
     def threatening_ships(self) -> Iterator[NavalGroundObject]:
         """Iterates over enemy ships near friendly control points.
@@ -135,6 +150,8 @@ class ObjectiveFinder:
                     continue
                 if ground_object.name in found_targets:
                     continue
+                if not self._target_visible_to_planner(ground_object):
+                    continue
                 ranges: list[float] = []
                 for friendly_cp in self.friendly_control_points():
                     ranges.append(ground_object.distance_to(friendly_cp))
@@ -166,6 +183,8 @@ class ObjectiveFinder:
 
         candidates: list[MotorpoolGroundObject] = []
         for enemy_cp in self.enemy_control_points():
+            if not reserve_armor_for(enemy_cp):
+                continue
             motorpools = [
                 ground_object
                 for ground_object in enemy_cp.ground_objects
@@ -175,7 +194,9 @@ class ObjectiveFinder:
                 motorpools, settings.motorpool_spawn_cap
             )
             for ground_object in motorpools:
-                if projected_counts.get(ground_object.id, 0) > 0:
+                if projected_counts.get(ground_object.id, 0) > 0 and (
+                    self._target_visible_to_planner(ground_object)
+                ):
                     candidates.append(ground_object)
         yield from self._targets_by_range(candidates)
 

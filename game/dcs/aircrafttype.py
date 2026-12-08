@@ -334,7 +334,6 @@ class AircraftType(UnitType[Type[FlyingType]]):
                 # source priority falls through to the next source, or is skipped.
                 if value := self.task_priorities.get(source):
                     enrich[derived_task] = value
-                    break
         self.task_priorities.update(enrich)
 
     def __eq__(self, other: object) -> bool:
@@ -733,6 +732,20 @@ class AircraftType(UnitType[Type[FlyingType]]):
                     ]
                 else:
                     task_priorities[FlightType.CSAR] = 50
+        if FlightType.RECON not in task_priorities:
+            if FlightType.ARMED_RECON in task_priorities:
+                task_priorities[FlightType.RECON] = task_priorities[
+                    FlightType.ARMED_RECON
+                ]
+            elif FlightType.CAS in task_priorities:
+                task_priorities[FlightType.RECON] = task_priorities[FlightType.CAS]
+        if FlightType.KICAS not in task_priorities:
+            if FlightType.ARMED_RECON in task_priorities:
+                task_priorities[FlightType.KICAS] = task_priorities[
+                    FlightType.ARMED_RECON
+                ]
+            elif FlightType.BAI in task_priorities:
+                task_priorities[FlightType.KICAS] = task_priorities[FlightType.BAI]
         return task_priorities
 
     @staticmethod

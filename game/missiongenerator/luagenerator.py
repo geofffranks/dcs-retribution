@@ -23,9 +23,12 @@ from game.missiongenerator.csargenerator import EMBARK_ZONE_RADIUS
 from game.plugins import LuaPluginManager
 from game.theater import TheaterGroundObject
 from game.theater.iadsnetwork.iadsrole import IadsRole
+from game.unitmap import UnitMap
 from game.utils import escape_string_for_lua
 from .interceptluadata import populate_intercept_lua
 from .missiondata import MissionData
+from .collateralmetadata import CollateralMetadataGenerator
+from .reportingmetadata import ReportingMetadataGenerator
 
 if TYPE_CHECKING:
     from game import Game
@@ -37,10 +40,12 @@ class LuaGenerator:
         game: Game,
         mission: Mission,
         mission_data: MissionData,
+        unit_map: UnitMap,
     ) -> None:
         self.game = game
         self.mission = mission
         self.mission_data = mission_data
+        self.unit_map = unit_map
         self.plugin_scripts: list[str] = []
 
     def generate(self) -> None:
@@ -313,6 +318,18 @@ class LuaGenerator:
             )
 
         self.generate_csar_data(lua_data)
+
+        # Recon/KICAS contact reporting metadata: stable TGO UUID / theater unit
+        # id mapping and eligible flight identities for recon reporting.
+        reporting_metadata = ReportingMetadataGenerator(
+            self.mission_data, self.unit_map
+        )
+        reporting_metadata.generate()
+        reporting_metadata.add_to(lua_data)
+
+        collateral_metadata = CollateralMetadataGenerator(self.unit_map)
+        collateral_metadata.generate()
+        collateral_metadata.add_to(lua_data)
 
         trigger = TriggerStart(comment="Set DCS Retribution data")
         trigger.add_action(DoScript(String(lua_data.create_operations_lua())))
@@ -602,8 +619,13 @@ class LuaData(LuaItem):
             # Only used for initialization of the object in lua
             serialized_name += self.base_name + " = "
         if self.objects:
-            # nested objects
-            serialized_objects = [o.serialize(level + 1) for o in self.objects]
+            # nested objects and key/value fields
+            fields: list[str] = []
+            if isinstance(self.value, LuaValue):
+                fields.append(self.value.serialize())
+            else:
+                fields.extend(value.serialize() for value in self.value)
+            fields.extend(o.serialize(level + 1) for o in self.objects)
             if self.name:
                 if self.name is not self.base_name:
                     serialized_name += self.name + " = "
@@ -612,7 +634,7 @@ class LuaData(LuaItem):
                 + "{"
                 + linebreak
                 + tab
-                + ("," + linebreak + tab).join(serialized_objects)
+                + ("," + linebreak + tab).join(fields)
                 + linebreak
                 + tab_end
                 + "}"

@@ -162,6 +162,16 @@ const injectedRtkApi = api.injectEndpoints({
         method: "POST",
       }),
     }),
+    openNewSearchAreaPackageDialog: build.mutation<
+      OpenNewSearchAreaPackageDialogApiResponse,
+      OpenNewSearchAreaPackageDialogApiArg
+    >({
+      query: (queryArg) => ({
+        url: `/qt/create-package/search-area`,
+        method: "POST",
+        body: queryArg,
+      }),
+    }),
     openControlPointInfoDialog: build.mutation<
       OpenControlPointInfoDialogApiResponse,
       OpenControlPointInfoDialogApiArg
@@ -366,6 +376,13 @@ export type OpenNewControlPointPackageDialogApiResponse =
 export type OpenNewControlPointPackageDialogApiArg = {
   cpId: string;
 };
+export type OpenNewSearchAreaPackageDialogApiResponse =
+  /** status 200 Successful Response */ any;
+export type OpenNewSearchAreaPackageDialogApiArg = {
+  role: string;
+  lat: number;
+  lng: number;
+};
 export type OpenControlPointInfoDialogApiResponse =
   /** status 200 Successful Response */ any;
 export type OpenControlPointInfoDialogApiArg = {
@@ -535,6 +552,11 @@ export type Tgo = {
   task?: [string, string];
   mobile: boolean;
   destination?: LatLng;
+  // Present while campaign fog renders this enemy site from its dated
+  // intelligence snapshot: age in completed inactive turns, and the snapshot
+  // site health ("intact" | "damaged" | "destroyed" | "unknown").
+  intel_age_turns?: number | null;
+  health?: string | null;
 };
 export type SupplyRoute = {
   id: string;
@@ -624,6 +646,7 @@ export const {
   useOpenNewDownedPilotPackageDialogMutation,
   useOpenTgoInfoDialogMutation,
   useOpenNewControlPointPackageDialogMutation,
+  useOpenNewSearchAreaPackageDialogMutation,
   useOpenControlPointInfoDialogMutation,
   useSelectFlightMutation,
   useListSupplyRoutesQuery,

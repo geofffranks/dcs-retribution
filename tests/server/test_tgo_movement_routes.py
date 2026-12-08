@@ -152,7 +152,9 @@ def _populated_motorpools(
 
     game = SimpleNamespace(
         theater=SimpleNamespace(controlpoints=[cp]),
-        settings=SimpleNamespace(motorpool_enabled=True, motorpool_spawn_cap=cap),
+        settings=SimpleNamespace(
+            motorpool_enabled=True, motorpool_spawn_cap=cap, campaign_fog_of_war=False
+        ),
         next_unit_id=next_unit_id,
         next_group_id=next_group_id,
         coalitions=[coalition],
@@ -288,7 +290,8 @@ def test_event_serialization_sorts_updated_tgos_by_stable_id(
     )
 
     payload = GameUpdateEventsJs.from_events(
-        GameUpdateEvents(updated_tgos=cast(Any, tgos)), cast(Any, SimpleNamespace())
+        GameUpdateEvents(updated_tgos=cast(Any, tgos)),
+        cast(Any, SimpleNamespace(settings=SimpleNamespace(campaign_fog_of_war=False))),
     )
 
     assert [tgo.name for tgo in payload.updated_tgos] == [tgo.name for tgo in expected]

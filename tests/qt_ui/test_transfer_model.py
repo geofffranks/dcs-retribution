@@ -388,7 +388,9 @@ def test_red_base_menu_exposes_authorized_ground_forces_tab(
     cp = SimpleNamespace(captured=Player.RED)
     game_model = SimpleNamespace(
         game=SimpleNamespace(
-            settings=SimpleNamespace(enable_enemy_buy_sell=enemy_buy_sell)
+            settings=SimpleNamespace(
+                enable_enemy_buy_sell=enemy_buy_sell, campaign_fog_of_war=False
+            )
         )
     )
 

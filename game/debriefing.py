@@ -22,6 +22,7 @@ from game.missiongenerator.interceptattrition import (
     fielded_qra_by_squadron,
     reconcile_intercept_losses,
 )
+from game.collateral import CollateralResult, parse_collateral_records
 from game.theater import Airfield, ControlPoint, Player
 
 if TYPE_CHECKING:
@@ -43,6 +44,26 @@ if TYPE_CHECKING:
     )
 
 DEBRIEFING_LOG_EXTENSION = "log"
+
+
+def _recon_reporting_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract the additive Recon/KICAS reporting payload defensively.
+
+    Missing (old payloads), non-dict, or malformed values yield no records
+    rather than an error: debrief processing must never corrupt old saves.
+    """
+
+    def raw_list(key: str) -> List[Any]:
+        payload = data.get("recon_reporting")
+        if not isinstance(payload, dict):
+            return []
+        entries = payload.get(key)
+        return entries if isinstance(entries, list) else []
+
+    return {
+        "reports": raw_list("reports"),
+        "targeted_sorties": raw_list("targeted_sorties"),
+    }
 
 
 @dataclass(frozen=True)
@@ -102,6 +123,61 @@ class BaseCaptureEvent:
     captured_by_player: Player
 
 
+#: Sentinel unit type the runtime reports for units no spotting rule has
+#: identified. It is a payload contract value, never a real DCS type id.
+UNKNOWN_UNIT_TYPE = "unknown"
+
+
+@dataclass(frozen=True)
+class ReportedUnitObservation:
+    """One unit of a reported site as resolved through the unit map.
+
+    ``alive`` and ``health_fraction`` are ``None`` when the runtime payload did
+    not carry them (unknown), never defaults. ``unit_type`` is the type the
+    runtime was allowed to know; ``"unknown"`` means unidentified.
+    """
+
+    name: str
+    unit_id: int
+    unit_type: str
+    alive: Optional[bool]
+    health_fraction: Optional[float]
+
+
+@dataclass(frozen=True)
+class ReportedSiteReport:
+    """A player-submitted site report resolved to campaign identity.
+
+    Units listed here resolved through the unit map to the claimed site.
+    Units that did not resolve, or resolved to a different site, are dropped
+    (never re-associated by proximity), and a report whose units all fail to
+    resolve is not emitted at all.
+    """
+
+    site_id: UUID
+    position: tuple[float, float]
+    reporting_flights: tuple[str, ...]
+    units: tuple[ReportedUnitObservation, ...]
+
+
+@dataclass(frozen=True)
+class TargetedSortie:
+    """Runtime evidence that a flight actually executed against a site.
+
+    Emitted by the runtime from actual mission participation (AI members flew,
+    client members were occupied), never from the editable ATO. The record
+    carries the runtime's end-state snapshot of the site when it could sample
+    one; ``position`` and ``units`` may be empty/None in payloads from runtime
+    versions that could not sample, and the intelligence refresh then only
+    moves the freshness stamp.
+    """
+
+    group: str
+    site_id: UUID
+    position: Optional[tuple[float, float]]
+    units: tuple[ReportedUnitObservation, ...]
+
+
 @dataclass(frozen=True)
 class SideLossCounts:
     aircraft: int
@@ -156,6 +232,11 @@ class StateData:
 
     #: UUID strings of downed pilots confirmed rescued in-mission by Ops.CSAR.
     rescued_pilot_ids: List[str]
+
+    #: Raw Recon/KICAS reporting payloads; resolution against the unit map happens in
+    #: Debriefing, never here.
+    recon_reporting: Dict[str, Any] = field(default_factory=dict)
+    collateral: tuple[CollateralResult, ...] = ()
 
     @classmethod
     def from_json(cls, data: Dict[str, Any], unit_map: UnitMap) -> StateData:
@@ -213,6 +294,12 @@ class StateData:
             intercept_survivors=intercept_survivors,
             ejections=ejections,
             rescued_pilot_ids=[str(x) for x in data.get("csar_rescued", [])],
+            recon_reporting=_recon_reporting_payload(data),
+            collateral=parse_collateral_records(
+                data.get("recon_reporting", {}).get("collateral")
+                if isinstance(data.get("recon_reporting"), dict)
+                else None
+            ),
         )
 
 
@@ -236,6 +323,7 @@ class Debriefing:
         #: MissionResultsProcessor) can't double-count the same rescue.
         self.rescued_pilots: Dict[UUID, RescuedPilot] = {}
         self._collect_reported_rescues()
+        self.collateral_results = self.state_data.collateral
 
     def _collect_reported_rescues(self) -> None:
         """Records rescues confirmed in-mission and reported via state.json."""
@@ -663,3 +751,140 @@ class Debriefing:
 
             captures.append(BaseCaptureEvent(control_point, captured_by_player))
         return captures
+
+    @staticmethod
+    def _recon_float(value: Any) -> Optional[float]:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        return None
+
+    def _resolve_recon_units(
+        self, site_id: UUID, units_raw: Any
+    ) -> tuple[ReportedUnitObservation, ...]:
+        """Resolve reported unit entries through the authoritative unit map.
+
+        Units that did not resolve, or resolved to a different site than the
+        payload claims, are dropped - never re-associated by proximity. Types
+        the runtime could not identify are carried as ``"unknown"``; the
+        intelligence integration keeps the previously reported type if one
+        exists.
+        """
+        if not isinstance(units_raw, list):
+            return ()
+        resolved: List[ReportedUnitObservation] = []
+        for unit_raw in units_raw:
+            if not isinstance(unit_raw, dict):
+                continue
+            name = unit_raw.get("name")
+            if not isinstance(name, str):
+                continue
+            mapping = self.unit_map.theater_units(name)
+            if mapping is None:
+                # Not a unit this campaign generated: drop it rather than
+                # guessing a site for it.
+                continue
+            theater_unit = mapping.theater_unit
+            if theater_unit.ground_object.id != site_id:
+                # Resolved to a different site than claimed: the payload may be
+                # stale or tampered. The unit map is authoritative.
+                continue
+            alive = unit_raw.get("alive")
+            if not isinstance(alive, bool):
+                alive = None
+            health = self._recon_float(unit_raw.get("health"))
+            unit_type = unit_raw.get("type")
+            if not isinstance(unit_type, str) or not unit_type:
+                unit_type = theater_unit.type.id
+            resolved.append(
+                ReportedUnitObservation(
+                    name=name,
+                    unit_id=theater_unit.id,
+                    unit_type=unit_type,
+                    alive=alive,
+                    health_fraction=health,
+                )
+            )
+        return tuple(resolved)
+
+    def _resolve_recon_report(self, raw: Any) -> Optional[ReportedSiteReport]:
+        if not isinstance(raw, dict):
+            return None
+        site_str = raw.get("site")
+        if not isinstance(site_str, str):
+            return None
+        try:
+            site_id = UUID(site_str)
+        except ValueError:
+            logging.error(f"Ignoring recon report with malformed site id {site_str}")
+            return None
+
+        x = self._recon_float(raw.get("x"))
+        z = self._recon_float(raw.get("z"))
+        if x is None or z is None:
+            logging.error(f"Ignoring recon report for {site_str} with missing position")
+            return None
+
+        flights_raw = raw.get("flights")
+        flights = (
+            tuple(f for f in flights_raw if isinstance(f, str))
+            if isinstance(flights_raw, list)
+            else ()
+        )
+
+        resolved_units = self._resolve_recon_units(site_id, raw.get("units"))
+        if not resolved_units:
+            logging.error(
+                f"Ignoring recon report for {site_str}: no units resolved to it"
+            )
+            return None
+        return ReportedSiteReport(
+            site_id=site_id,
+            position=(x, z),
+            reporting_flights=flights,
+            units=resolved_units,
+        )
+
+    def recon_site_reports(self) -> List[ReportedSiteReport]:
+        """Player-submitted site reports resolved to campaign identity."""
+        reports = []
+        for raw in self.state_data.recon_reporting.get("reports", []):
+            report = self._resolve_recon_report(raw)
+            if report is not None:
+                reports.append(report)
+        return reports
+
+    def targeted_sorties(self) -> List[TargetedSortie]:
+        """Executed targeted-sortie participation records from the runtime.
+
+        Records keep their resolved end-state units; a record whose units do
+        not resolve (stale or minimal payload) is still returned, and the
+        intelligence integration refreshes only the freshness stamp for it.
+        """
+        sorties = []
+        for raw in self.state_data.recon_reporting.get("targeted_sorties", []):
+            if not isinstance(raw, dict):
+                continue
+            group = raw.get("group")
+            site_str = raw.get("site")
+            if not isinstance(group, str) or not isinstance(site_str, str):
+                continue
+            try:
+                site_id = UUID(site_str)
+            except ValueError:
+                logging.error(
+                    f"Ignoring targeted sortie record with malformed site id "
+                    f"{site_str}"
+                )
+                continue
+            x = self._recon_float(raw.get("x"))
+            z = self._recon_float(raw.get("z"))
+            position = None if x is None or z is None else (x, z)
+            sorties.append(
+                TargetedSortie(
+                    group=group,
+                    site_id=site_id,
+                    position=position,
+                    units=self._resolve_recon_units(site_id, raw.get("units")),
+                )
+            )
+        return sorties

@@ -7,6 +7,8 @@
 --
 -- The harness stubs only the DCS/MOOSE mission scripting environment (Unit,
 -- Group, missionCommands, coalition, trigger, ...). Menu builders AND the captured F10
+-- The harness stubs only the DCS mission scripting environment (Unit, Group,
+-- missionCommands, mist, trigger, ...). Menu builders AND the captured F10
 -- callbacks are the production functions: scenarios click recorded callbacks
 -- against real ctld.* state (troops, crates, beacons, menus) and assert on the
 -- side effects visible in the stubbed DCS API. No production function is
@@ -36,6 +38,7 @@
 --
 -- Run through `python scripts/run_tests.py --stage lua` (lupa Lua 5.1),
 -- or run this script directly from the repository root:
+-- Not run by CI (CI has no Lua); run locally with:
 --
 --   lua    tests/missiongenerator/ctld_aircraft_menus_test.lua
 --   luajit tests/missiongenerator/ctld_aircraft_menus_test.lua
@@ -95,6 +98,12 @@ local next_dynamic_group_id -- ids assigned by DCS when coalition.addGroup omits
 local destroyed_units    -- names of stubs whose :destroy() was called
 local trigger_zones      -- name -> { point = { x, y, z }, radius = n }
 local env_error_calls    -- env.error messages (production error reports)
+local mist_units_by_id   -- unit id -> mist DB entry { groupId = ... }
+local mist_groups_by_id  -- unused bookkeeping kept for clarity of shape
+local destroyed_units    -- names of stubs whose :destroy() was called
+local trigger_zones      -- name -> { point = { x, y, z }, radius = n }
+local env_error_calls    -- env.error messages (production error reports)
+local fail_next_command_name -- one-shot missionCommands fault injection for registration failures
 
 -- Unit stubs. Stand in for mission units (transports, logistics, crates). -------
 
@@ -167,6 +176,8 @@ local function register_group(group_id, group_name)
     groups_by_name[group.name] = group
     return group
 end
+-- Registers a unit stub as the current world object with its DCS name and its
+-- mist group id so Unit.getByName / ctld.getGroupId resolve it.
 
 local function register_unit(unit)
     local previous = units_by_name[unit.name]
@@ -174,10 +185,43 @@ local function register_unit(unit)
     if unit.groupId ~= nil and groups_by_id[unit.groupId] == nil then
         register_group(unit.groupId)
     end
+    if unit.id ~= nil then
+        mist_units_by_id[unit.id] = { groupId = unit.groupId, name = unit.name }
+    end
     return unit, previous
 end -- registered unit returns (unit, previous) for replacement scenarios
 
 -- Stub environment installation (globals the production script closes over) ----
+
+local function spawn_units_from_group_description(group)
+    -- Simulates mist.dynAdd: materialize a group by name and every unit
+    -- description it carries as world objects mirroring spawn points.
+    local live = {
+        name = group.name,
+        id = group.name,
+        units = {},
+    }
+    function live:getName() return self.name end
+    function live:getID() return self.id end
+    function live:getCoalition() return self.coalition or 2 end
+    function live:getUnits() return self.units end
+    function live:getUnit(index) return self.units[index] end
+
+    for index, description in ipairs(group.units) do
+        local object = make_unit({
+            id = description.unitId,
+            name = description.name,
+            type = description.type,
+            point = { x = description.x or 0, y = 0, z = description.y or 0 },
+        })
+        object.spawned = true
+        register_unit(object)
+        live.units[index] = object
+    end
+
+    mist_groups_by_id[group.name] = live
+    return live
+end
 
 local function remove_menu_records(groupId, path)
     -- Mirrors DCS: removes the item at the path and every descendant record.
@@ -252,6 +296,11 @@ local function install_globals()
     groups_by_name = {}
     groups_by_id = {}
     next_dynamic_group_id = 10000
+    fail_next_command_name = nil
+    player_units = {}
+    units_by_name = {}
+    mist_units_by_id = {}
+    mist_groups_by_id = {}
     destroyed_units = {}
     smoke_actions = {}
     user_flag_actions = {}
@@ -272,7 +321,7 @@ local function install_globals()
 
     Group = {
         Category = { GROUND = 1, AIRPLANE = 2, HELICOPTER = 3, SHIP = 4, TRAIN = 5 },
-        getByName = function(name) return groups_by_name[name] end,
+        getByName = function(name) return groups_by_name[name] or mist_groups_by_id[name] end,
     }
 
     StaticObject = {
@@ -316,6 +365,10 @@ local function install_globals()
     end
 
     function missionCommands.addCommandForGroup(groupId, name, parentPath, callback, payload)
+        if fail_next_command_name == name then
+            fail_next_command_name = nil
+            error("injected command registration failure: " .. name)
+        end
         next_menu_path = next_menu_path + 1
         menus[#menus + 1] = {
             kind = "command",
@@ -437,6 +490,45 @@ local function install_globals()
             end }
         end,
     }
+
+    mist = {
+        DBs = { unitsById = mist_units_by_id },
+        dynAdd = function(group)
+            return spawn_units_from_group_description(group)
+        end,
+        dynAddStatic = function(staticDescription)
+            local object = make_unit({
+                id = staticDescription.name,
+                name = staticDescription.name,
+                type = staticDescription.type or "Container red 1",
+                point = { x = staticDescription.x or 0, y = 0, z = staticDescription.y or 0 },
+            })
+            register_unit(object)
+            return { name = staticDescription.name }
+        end,
+        vec = {
+            mag = function(v) return math.sqrt((v.x or 0) ^ 2 + (v.y or 0) ^ 2 + (v.z or 0) ^ 2) end,
+        },
+        utils = {
+            deepCopy = function(value)
+                if type(value) ~= "table" then
+                    return value
+                end
+                local copy = {}
+                for key, item in pairs(value) do
+                    copy[key] = mist.utils.deepCopy(item)
+                end
+                return copy
+            end,
+            round = function(n) return math.floor(n + 0.5) end,
+        },
+        ground = {
+            buildWP = function(point, _kind, _speed)
+                return { x = point.x, z = point.z }
+            end,
+        },
+    }
+
     World = {}
 end
 
@@ -839,6 +931,13 @@ local function test_two_aircraft_distinct_menus_with_unit_bound_payloads()
         local list_fobs = command_above(ctld_commands_menu.path, "List FOBs")
         check(list_fobs ~= nil, "List FOBs present when FOB building enabled")
         check_equal(list_fobs.payload[1], case.unit, "'List FOBs' targets " .. case.unit)
+        for _, name in ipairs({
+            "Unpack Any Crate", "Drop Crate", "List Nearby Crates", "List FOBs",
+        }) do
+            local command = command_above(ctld_commands_menu.path, name)
+            check(command ~= nil, "'" .. name .. "' present inside CTLD Commands")
+            check_equal(command.payload[1], case.unit, "'" .. name .. "' targets " .. case.unit)
+        end
 
         -- level 2: smoke colors all present and smoke at this aircraft's point
         local smoke_menu = direct_commands["Smoke Markers"]
@@ -857,6 +956,11 @@ local function test_two_aircraft_distinct_menus_with_unit_bound_payloads()
         check(command_above(beacons_menu.path, "List Beacons") ~= nil, "List Beacons inside Radio Beacons")
         check(command_above(beacons_menu.path, "Drop Beacon") ~= nil, "Drop Beacon inside Radio Beacons")
         check(command_above(beacons_menu.path, "Remove Closet Beacon") ~= nil, "Remove Closet Beacon inside Radio Beacons")
+        for _, name in ipairs({ "List Beacons", "Drop Beacon", "Remove Closet Beacon" }) do
+            local command = command_above(beacons_menu.path, name)
+            check(command ~= nil, "'" .. name .. "' inside Radio Beacons")
+            check_equal(command.payload[1], case.unit, "'" .. name .. "' targets " .. case.unit)
+        end
     end
 
     -- the second smoke click must have come from the OTHER helicopter
@@ -1118,6 +1222,12 @@ local function test_naming_fallbacks_collisions_and_late_activation()
         "late activation: inactive aircraft has no submenu yet")
 
     local first_menus_snapshot = #menus
+    local first_path = submenus_under(roots[1].path, "Uzi 1-1", 100)[1].path
+    local first_tree_size = subtree_size(first_path)
+    local first_records = {}
+    for _, record in ipairs(menus) do
+        first_records[record.path] = record
+    end
     late2.spawned = true
     run_menu_scan()
     roots = find_roots_named("CTLD", 100)
@@ -1129,6 +1239,23 @@ local function test_naming_fallbacks_collisions_and_late_activation()
     -- Troop Transport submenu + Unload/Extract + Radio Beacons submenu with
     -- List Beacons (feature flags are off in this sub-case)
     check_equal(#menus - first_menus_snapshot, 6,
+        "late activation adds only one complete aircraft menu subtree")
+    local late_path = submenus_under(roots[1].path, "Uzi 1-1 (#2)", 100)[1].path
+    check_equal(submenus_under(roots[1].path, "Uzi 1-1", 100)[1].path, first_path,
+        "late activation preserves the earlier aircraft's menu path")
+    check_equal(subtree_size(first_path), first_tree_size,
+        "late activation preserves the earlier aircraft's full subtree")
+    local retained_records = 0
+    for _, record in ipairs(menus) do
+        if first_records[record.path] ~= nil then
+            check_equal(record, first_records[record.path],
+                "late activation leaves existing menu records untouched")
+            retained_records = retained_records + 1
+        end
+    end
+    check_equal(retained_records, first_menus_snapshot,
+        "late activation retains every existing menu record")
+    check_equal(#menus - first_menus_snapshot, subtree_size(late_path),
         "late activation adds only the new aircraft's command subtree")
     check_equal(#env_error_calls, 0, "late activation scans raise no production errors")
 
@@ -1257,6 +1384,7 @@ local function test_lifecycle_death_replacement_and_group_change()
     if groups_by_id[101] == nil then
         register_group(101)
     end
+    mist_units_by_id[replacement_object.id] = { groupId = 101, name = replacement_object.name }
     run_menu_scan()
     local roots101 = find_roots_named("CTLD", 101)
     check_equal(#roots101, 1, "changed group identity gets its own CTLD root")
@@ -1465,6 +1593,83 @@ local function test_idempotence_registration_separation_beacon_jtac()
     check(ctld.transportMenus["400"] == nil, "non-transport group has no transport bookkeeping")
 end
 
+-- Failed aircraft menu registration must not leave an empty group root that
+-- suppresses beacon-only registration, and must not remove a registered sibling.
+local function test_failed_transport_registration_cleanup_and_retry()
+    reset_ctld_state()
+    install_globals()
+    setup_two_helis(100)
+    ctld.transportPilotNames = { "helicargo1" }
+
+    fail_next_command_name = "Check Cargo"
+    run_menu_scan()
+    check_equal(ctld.transportMenus["100"], nil,
+        "failed first aircraft build removes its empty transport registry entry")
+    check_equal(#find_roots_named("CTLD", 100), 0,
+        "failed first aircraft build removes the empty shared root")
+    check_equal(#env_error_calls, 1,
+        "failed aircraft build reports its injected command error")
+    check_equal(submenus_under(nil, "Uzi 11", 100)[1], nil,
+        "failed aircraft build removes its partial aircraft subtree")
+
+    -- A deactivated or dead failed aircraft has no record for ordinary pruning
+    -- to discover; the failed-build cleanup must already have removed its root.
+    units_by_name.helicargo1.spawned = false
+    run_menu_scan()
+    check_equal(ctld.transportMenus["100"], nil,
+        "deactivation scan after failed registration leaves no stale group entry")
+    units_by_name.helicargo1.alive = false
+    run_menu_scan()
+    check_equal(ctld.transportMenus["100"], nil,
+        "death scan after failed registration leaves no stale group entry")
+
+    -- Without the leaked transport entry, a different player in the same group
+    -- can register the beacon-only command as usual.
+    local observer = register_unit(make_unit({
+        id = 3, name = "observer-after-failure", group = 100,
+        callsign = "Observer 1", number = 1, type = "F/A-18C",
+    }))
+    player_units[2] = { observer }
+    ctld.enabledRadioBeaconDrop = true
+    run_menu_scan()
+    check_equal(#commands_in_group_named("List Radio Beacons", 100), 1,
+        "beacon-only registration recovers after a failed transport build")
+
+    -- A later successful transport registration replaces that owned beacon
+    -- command. A subsequent failure for another aircraft must preserve it.
+    local retry = register_unit(make_unit({
+        id = 4, name = "helicargo1", group = 100,
+        callsign = "Uzi 11", number = 1, type = "UH-1H",
+    }))
+    check(retry ~= nil, "retry aircraft exists")
+    ctld.transportPilotNames = { "helicargo1" }
+    run_menu_scan()
+    local entry = ctld.transportMenus["100"]
+    check(entry ~= nil and entry.aircrafts.helicargo1 ~= nil,
+        "successful retry registers the aircraft after initial failure")
+    check_equal(#commands_in_group_named("List Radio Beacons", 100), 0,
+        "successful retry replaces the recovered beacon-only command")
+
+    local sibling = register_unit(make_unit({
+        id = 5, name = "helicargo2", group = 100,
+        callsign = "Uzi 12", number = 2, type = "UH-1H",
+    }))
+    check(sibling ~= nil, "sibling aircraft exists")
+    ctld.transportPilotNames = { "helicargo1", "helicargo2" }
+    fail_next_command_name = "Check Cargo"
+    run_menu_scan()
+    check(ctld.transportMenus["100"] == entry,
+        "failed sibling build keeps the existing shared registry entry")
+    check(entry.aircrafts.helicargo1 ~= nil,
+        "failed sibling build keeps the successful aircraft record")
+    check_equal(#find_roots_named("CTLD", 100), 1,
+        "failed sibling build preserves the shared root")
+    check_equal(#children_of(entry.root, 100), 1,
+        "failed sibling build removes only its own partial subtree")
+    check_equal(#env_error_calls, 2,
+        "each injected build failure is reported once")
+end
+
 -- Scenario 6 ---------------------------------------------------------------------
 -- Real state-changing troop callbacks: load, check, unload mutate only the
 -- targeted helicopter's cargo state, weight sync and pickup zone counter, and
@@ -1669,6 +1874,7 @@ local TESTS = {
     { name = "naming fallbacks, collisions and late activation", fn = test_naming_fallbacks_collisions_and_late_activation },
     { name = "lifecycle: death, replacement and group change", fn = test_lifecycle_death_replacement_and_group_change },
     { name = "idempotence, registration separation, beacon/JTAC", fn = test_idempotence_registration_separation_beacon_jtac },
+    { name = "failed registration cleanup and retry", fn = test_failed_transport_registration_cleanup_and_retry },
     { name = "independent troop callbacks", fn = test_state_changing_troop_callbacks_are_independent },
     { name = "independent crate callbacks", fn = test_state_changing_crate_callbacks_are_independent },
 }
@@ -1689,6 +1895,7 @@ if scenario_failures > 0 then
         scenario_failures, #TESTS, passed, table.concat(failed_names, ", ")))
     error(string.format("%d/%d scenarios failed: %s",
         scenario_failures, #TESTS, table.concat(failed_names, ", ")))
+    os.exit(1)
 end
 
 print(string.format("ok - %d assertions across %d scenarios", passed, #TESTS))

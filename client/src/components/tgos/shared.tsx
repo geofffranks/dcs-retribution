@@ -69,6 +69,20 @@ export function TgoTooltipContent(props: { tgo: TgoModel }) {
       ) : (
         <SplitLines items={units} />
       )}
+      {props.tgo.intel_age_turns != null && (
+        <>
+          <br />
+          {`Intel: ${props.tgo.intel_age_turns} ${
+            props.tgo.intel_age_turns === 1 ? "turn" : "turns"
+          } old`}
+        </>
+      )}
+      {props.tgo.health != null && (
+        <>
+          <br />
+          {`Health: ${capitalize(props.tgo.health)}`}
+        </>
+      )}
     </>
   );
 }
@@ -79,4 +93,8 @@ export function TgoTooltip(props: { tgo: TgoModel }) {
       <TgoTooltipContent tgo={props.tgo} />
     </Tooltip>
   );
+}
+
+function capitalize(text: string) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

@@ -63,6 +63,14 @@ describe("formatInventory", () => {
 });
 
 describe("TgoTooltip", () => {
+  it("omits snapshot details serialized as null", () => {
+    const { container } = render(
+      <TgoTooltip tgo={tgo({ intel_age_turns: null, health: null })} />,
+    );
+    expect(container.textContent).not.toContain("Intel:");
+    expect(container.textContent).not.toContain("Health:");
+  });
+
   it("renders count-only motorpool aggregates without fabricated ids", () => {
     const { container } = render(
       <TgoTooltip

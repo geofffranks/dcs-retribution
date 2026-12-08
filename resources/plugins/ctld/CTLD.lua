@@ -5017,6 +5017,12 @@ function ctld.addTransportAircraftMenu(_groupId, _entry, _unit, _unitName)
             missionCommands.removeItemForGroup(_groupId, _rootPath)
         end)
         _entry.labels[_label] = nil
+        if next(_entry.aircrafts) == nil then
+            pcall(function()
+                missionCommands.removeItemForGroup(_groupId, _entry.root)
+            end)
+            ctld.transportMenus[tostring(_groupId)] = nil
+        end
         env.error(string.format("Error adding f10 transport commands to %s: %s", _unitName, _error), false)
         return nil
     end

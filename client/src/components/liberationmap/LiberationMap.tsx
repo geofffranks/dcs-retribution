@@ -13,6 +13,7 @@ import Iadsnetworklayer from "../iadsnetworklayer";
 import NavMeshLayer from "../navmesh/NavMeshLayer";
 import LeafletRuler from "../ruler/Ruler";
 import SupplyRoutesLayer from "../supplyrouteslayer";
+import SearchAreaCreationMenu from "../searchareas/SearchAreaCreationMenu";
 import TerrainZonesLayers from "../terrainzones/TerrainZonesLayers";
 import TgosLayer from "../tgoslayer/TgosLayer";
 import { CoalitionThreatZones } from "../threatzones";
@@ -132,6 +133,7 @@ export default function LiberationMap() {
         <CullingExclusionZones />
         <WaypointDebugZonesControls />
       </LayersControl>
+      <SearchAreaCreationMenu />
     </MapContainer>
   );
 }
