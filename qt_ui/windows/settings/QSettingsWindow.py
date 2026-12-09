@@ -545,6 +545,7 @@ class QSettingsWidget(QtWidgets.QWizardPage, SettingsContainer):
         if self.game is None:
             return
         events = GameUpdateEvents()
+        events.refresh_game_state = True
         self.game.compute_unculled_zones(events)
         events.update_motorpools_at(*self.game.theater.controlpoints)
         EventStream.put_nowait(events)
@@ -632,6 +633,7 @@ class QSettingsWidget(QtWidgets.QWizardPage, SettingsContainer):
                         object_hook=self.settings.obj_hook,
                     )
                     self.settings.__setstate__(settings_data)
+                    self.update_from_settings()
         else:
             if self.settings is None:
                 default_settings = Settings()
@@ -649,6 +651,7 @@ class QSettingsWidget(QtWidgets.QWizardPage, SettingsContainer):
                     zipfile.ZIP_DEFLATED,
                 )
             self.settings.__setstate__(default_settings.__dict__)
+            self.update_from_settings()
 
         self._publish_settings_update()
         # Emit exactly once after loading or creating/applying defaults.
