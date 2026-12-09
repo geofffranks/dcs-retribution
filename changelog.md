@@ -43,6 +43,7 @@
 * **[Mission Generator]** New campaign setting "Default laser code for Player flights" controls whether newly-created player flights are assigned a unique allocated TGP/weapon laser code (the new default, matching existing behavior) or stay on 1688. When a code is allocated it is applied to both the TGP/kneeboard code and the weapon code by default, so LGBs home on the player's own code without extra clicks; both remain independently overridable in the payload tab.
 * **[Engine]** Support for the stock vehicles added in DCS 2.9.29 and 2.9.31, including the built-in CurrentHill ZTQ-15, BMD-2, PGZ-09, BMP-3 ERA, M1296 Dragoon and ZIL-131. No mod needed.
 * **[Engine]** Support for DCS 2.9.28.26283 including F-100D, F-14A (Export), and F-14BU.
+* **[Engine]** Support for DCS 2.9.32.30490 including F-100D, F-14A (Export), and F-14BU.
 * **[Options]** Add new option to fast forward until player is at the IP.
 * **[Modding]** Update to CJS Super Hornet Mod to v2.4.5.260501.RC1
 * **[Modding]** Update Community A4EC Mod to 2.3.0 (May 2025)
@@ -65,6 +66,7 @@
 * **[Campaign]** New campaign: Germany - Northern Shield 1988 (Cold War Germany map), by RetLab, built on Starfire's Crossing the Rubicon, SAM sites from Carsten's Cold War Germany Framework
 
 ## Fixes
+* **[Modding]** The CurrentHill ZTQ-15 and PGL-625 had copied the names of the ZTZ-99A2 and the LD-3000 C-RAM, so a faction listing either could field the wrong vehicle. Both now use their own names.
 * **[UX]** Editing a faction from the Air Wing dialog now takes effect in the running campaign; only preset-group changes did before.
 * **[UX]** The faction editor's tick boxes did nothing outside the New Game wizard; entries have a remove button there instead, which refuses a unit the campaign still has deployed.
 * **[UX]** The faction editor sorts its lists by the name shown rather than the internal DCS id.
