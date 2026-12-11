@@ -19,6 +19,7 @@
 * **[Development]** Run Python, Lua, React, and integration tests with one command on Windows and Linux.
 * **[Development]** The unified Lua stage runs every repository Lua unit test under Lua 5.1, and client type-only assertions stay in the TypeScript typecheck.
 * **[Missions]** Add player-required Recon and KICAS search missions, explicit intelligence reporting, optional persistent campaign fog, and KICAS wingman clearance and civilian-collateral consequences.
+* **[UX]** Add the ability to buy and sell aircraft for OPFOR squadrons through the air wing and squadron dialogs when the "Enable OPFOR Buy/Sell actions" cheat is enabled. Transactions use OPFOR's budget, making it easier for users who want to create missions for the OPFOR side.
 * **[Modding]** Added support for the CurrentHill Iran Military Assets pack: the Shahed-136 launcher, two IRGCN fast-attack craft, and a new `[CH] Iran 2020` faction, behind a New Game mods checkbox. (#886)
 * **[Mission Generator]** Fixed-wing troop transports can now fly Air Assault missions by CTLD paradrop: any troop-capable transport (C-47, C-130, An-26B, Il-76MD, C-17A, the official C-130J-30 module, the Anubis Hercules mod) plans the mission with troops preloaded and a run-in over the target zone. A player "Unload / Extract Troops" while airborne jumps the stick (troops land after a real descent and assault the zone); AI transports release automatically over their target zone. Grounded unloads and all helicopter behavior are unchanged, and troop preloading now retries until delayed (late-activated) transports actually spawn.
 * **[Units]** Five stock transports gain a troop cabin and an Air Assault priority, so AI paradrop assaults no longer need the Hercules mod or the C-130J-30 module: the C-47, C-130, An-26B, Il-76MD and C-17A. This gives the red factions fixed-wing airborne assault for the first time — 22 of them field the Il-76MD, the VDV's own jump platform — and gives the WWII factions, which have no assault helicopters at all, the aircraft that flew the mission historically. Priorities are tiered so tactical transports outrank strategic airlifters, and the C-130J-30 module and Hercules mod still win the tasking wherever they are available.
@@ -44,6 +45,7 @@
 * **[Engine]** Support for the stock vehicles added in DCS 2.9.29 and 2.9.31, including the built-in CurrentHill ZTQ-15, BMD-2, PGZ-09, BMP-3 ERA, M1296 Dragoon and ZIL-131. No mod needed.
 * **[Engine]** Support for DCS 2.9.28.26283 including F-100D, F-14A (Export), and F-14BU.
 * **[Engine]** Support for DCS 2.9.32.30490 including F-100D, F-14A (Export), and F-14BU.
+* **[Engine]** Support for DCS 2.9.33.31054 including F-100D, F-104G, F-14A (Export), and F-14BU.
 * **[Options]** Add new option to fast forward until player is at the IP.
 * **[Modding]** Update to CJS Super Hornet Mod to v2.4.5.260501.RC1
 * **[Modding]** Update Community A4EC Mod to 2.3.0 (May 2025)
@@ -67,6 +69,8 @@
 * **[Campaign]** New campaign: Germany - Northern Shield 1988 (Cold War Germany map), by RetLab, built on Starfire's Crossing the Rubicon, SAM sites from Carsten's Cold War Germany Framework
 
 ## Fixes
+* **[Mission Generation]** A payload with an empty pylon was thrown away whole and the aircraft was planned carrying nothing at all: the Tornado IDS strike fit leaves four stations free, so a Tornado sent on a strike flew with no bombs.
+* **[Campaign AI]** OPFOR's outstanding aircraft and ground unit orders were only refunded on a turn re-plan when the player's "Automate aircraft reinforcements" setting was on; they are now always refunded, as intended.
 * **[Modding]** The CurrentHill ZTQ-15 and PGL-625 had copied the names of the ZTZ-99A2 and the LD-3000 C-RAM, so a faction listing either could field the wrong vehicle. Both now use their own names.
 * **[Map]** Prevent the map from failing to load when a fogged enemy FOB contains non-building ground objects.
 * **[UX]** Editing a faction from the Air Wing dialog now takes effect in the running campaign; only preset-group changes did before.
