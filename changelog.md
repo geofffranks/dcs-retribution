@@ -68,6 +68,7 @@
 
 ## Fixes
 * **[Modding]** The CurrentHill ZTQ-15 and PGL-625 had copied the names of the ZTZ-99A2 and the LD-3000 C-RAM, so a faction listing either could field the wrong vehicle. Both now use their own names.
+* **[Map]** Prevent the map from failing to load when a fogged enemy FOB contains non-building ground objects.
 * **[UX]** Editing a faction from the Air Wing dialog now takes effect in the running campaign; only preset-group changes did before.
 * **[UX]** The faction editor's tick boxes did nothing outside the New Game wizard; entries have a remove button there instead, which refuses a unit the campaign still has deployed.
 * **[UX]** The faction editor sorts its lists by the name shown rather than the internal DCS id.
