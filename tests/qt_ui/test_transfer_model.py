@@ -31,6 +31,9 @@ from game.transfers import (
 from qt_ui.models import TransferModel
 from qt_ui.windows.basemenu.NewUnitTransferDialog import NewUnitTransferDialog
 from qt_ui.windows.basemenu.UnitTransactionFrame import UnitTransactionFrame
+from qt_ui.windows.basemenu.ground_forces.QArmorRecruitmentMenu import (
+    QArmorRecruitmentMenu,
+)
 from qt_ui.windows.settings.QSettingsWindow import QSettingsWidget
 
 # ---------------------------------------------------------------------------
@@ -144,24 +147,35 @@ class FakeSimController(QObject):
 
 class FakeTransferModel(QObject):
     inventory_changed = Signal()
+    authorization_failed = Signal(str)
 
 
 class FakePurchaseAdapter:
     def __init__(self, current: int) -> None:
         self.current = current
+        self.pending = 0
         self.coalition = SimpleNamespace(budget=100)
+        self.notify: Any = None
+
+    def _notify(self) -> None:
+        if self.notify is not None:
+            self.notify()
 
     def buy(self, _item: str, quantity: int) -> None:
         self.current += quantity
+        self.pending += quantity
+        self._notify()
 
     def sell(self, _item: str, quantity: int) -> None:
         self.current -= quantity
+        self.pending -= quantity
+        self._notify()
 
     def current_quantity_of(self, _item: str) -> int:
         return self.current
 
     def pending_delivery_quantity(self, _item: str) -> int:
-        return 0
+        return self.pending
 
     def expected_quantity_next_turn(self, item: str) -> int:
         return self.current_quantity_of(item)
@@ -176,7 +190,7 @@ class FakePurchaseAdapter:
         return True
 
     def can_sell_or_cancel(self, _item: str) -> bool:
-        return self.current > 0
+        return self.current > 0 or self.pending > 0
 
     def unit_type_of(self, _item: str) -> Any:
         return object()
@@ -185,7 +199,9 @@ class FakePurchaseAdapter:
 def _game_model(game: Any, transfer_model: Any = None) -> Any:
     if transfer_model is None:
         transfer_model = MagicMock()
-    return SimpleNamespace(game=game, transfer_model=transfer_model)
+    return SimpleNamespace(
+        game=game, transfer_model=transfer_model, red_ato_model=MagicMock()
+    )
 
 
 def _ground_purchase_fixture(
@@ -208,7 +224,10 @@ def _ground_purchase_fixture(
             coalition, "budget", coalition.budget + amount
         ),
     )
-    game = SimpleNamespace(settings=SimpleNamespace(enable_enemy_buy_sell=False))
+    game = SimpleNamespace(
+        settings=SimpleNamespace(enable_enemy_buy_sell=False),
+        refresh_motorpools=lambda *cps, events: events.update_motorpools_at(*cps),
+    )
     adapter = GroundUnitPurchaseAdapter(
         cast(Any, cp),
         cast(Any, coalition),
@@ -227,6 +246,37 @@ def _transfer(
 # ---------------------------------------------------------------------------
 # Inventory refresh
 # ---------------------------------------------------------------------------
+
+
+def _armor_menu(
+    transfer_model: Any, current_units: int = 2
+) -> tuple[GroundUnitType, Any, QArmorRecruitmentMenu]:
+    """A QArmorRecruitmentMenu over a single-unit-type control point.
+
+    Returns the unit type, the control point stand-in, and the menu.
+    """
+    unit_type = cast(GroundUnitType, MagicMock(display_name="Tank", price=5))
+    orders = SimpleNamespace(_pending=0)
+    orders.pending_orders = lambda _unit_type: orders._pending
+    game = SimpleNamespace(
+        settings=SimpleNamespace(enable_enemy_buy_sell=False),
+        faction_for=lambda player: SimpleNamespace(ground_units={unit_type}),
+        coalition_for=lambda player: SimpleNamespace(
+            budget=100, transfers=SimpleNamespace()
+        ),
+        refresh_motorpools=lambda *cps, events: events.update_motorpools_at(*cps),
+    )
+    base = SimpleNamespace(_units=current_units)
+    base.total_units_of_type = lambda _unit_type: base._units
+    cp = SimpleNamespace(
+        captured=Player.BLUE,
+        ground_unit_orders=orders,
+        base=base,
+        has_ground_unit_source=lambda _game: True,
+    )
+    game_model = SimpleNamespace(game=game, transfer_model=transfer_model)
+    menu = QArmorRecruitmentMenu(cast(Any, cp), cast(Any, game_model))
+    return unit_type, cp, menu
 
 
 def test_unit_transaction_frame_refreshes_labels_after_transaction(
@@ -252,10 +302,40 @@ def test_unit_transaction_frame_refreshes_labels_after_transaction(
     assert frame.existing_units_labels["tank"].text() == "1"
 
 
-def test_unit_transaction_frame_refreshes_labels_after_external_inventory_change(
+def test_ground_frame_refreshes_labels_after_external_inventory_change(
     app: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An external inventory signal refreshes an already-open frame label."""
+    """An external inventory signal refreshes an already-open ground frame."""
+    from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
+
+    monkeypatch.setattr(
+        GameUpdateSignal,
+        "get_instance",
+        lambda: SimpleNamespace(updateBudget=lambda _game: None),
+    )
+    transfer_model = TransferModel(
+        _game_model(
+            _game_with_settings(_make_pending(Player.BLUE), _make_pending(Player.RED))
+        )
+    )
+    unit_type, cp, menu = _armor_menu(transfer_model)
+
+    assert menu.existing_units_labels[unit_type].text() == "2"
+
+    cp.base._units = 7
+    transfer_model.inventory_changed.emit()
+
+    assert menu.existing_units_labels[unit_type].text() == "7"
+
+
+def test_transaction_frame_does_not_refresh_on_external_inventory_change(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Non-ground transaction frames ignore inventory-change notifications.
+
+    Aircraft transaction frames must not reset their displayed state when a
+    ground purchase or transfer changes armor inventory.
+    """
     from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
 
     monkeypatch.setattr(
@@ -278,13 +358,13 @@ def test_unit_transaction_frame_refreshes_labels_after_external_inventory_change
     adapter.current = 7
     transfer_model.inventory_changed.emit()
 
-    assert frame.existing_units_labels["tank"].text() == "7"
+    assert frame.existing_units_labels["tank"].text() == "2"
 
 
 def test_ground_purchase_refreshes_all_open_transaction_frames(
     app: QApplication, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ground orders notify every open transaction frame, including pending labels."""
+    """Ground orders notify every open ground transaction frame, including pending labels."""
     from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
 
     monkeypatch.setattr(
@@ -297,23 +377,49 @@ def test_ground_purchase_refreshes_all_open_transaction_frames(
             _game_with_settings(_make_pending(Player.BLUE), _make_pending(Player.RED))
         )
     )
-    first_model = _game_model(SimpleNamespace(), transfer_model)
-    second_model = _game_model(SimpleNamespace(), transfer_model)
-    cp, unit_type, adapter = _ground_purchase_fixture(transfer_model)
-    cp.ground_objects = []
-    monkeypatch.setattr("game.server.EventStream.put_nowait", lambda _events: None)
-    first = UnitTransactionFrame(first_model, cast(Any, adapter))
-    second = UnitTransactionFrame(second_model, cast(Any, adapter))
-    first_layout = QGridLayout()
-    second_layout = QGridLayout()
-    first.add_purchase_row(unit_type, first_layout, 0)
-    second.add_purchase_row(unit_type, second_layout, 0)
+    unit_type = cast(GroundUnitType, MagicMock(display_name="Tank", price=5))
+    shared_adapter = FakePurchaseAdapter(current=2)
 
-    adapter.buy(unit_type, 1)
+    def make_shared_adapter(
+        _cp: Any, _coalition: Any, _game: Any, inventory_changed: Any = None
+    ) -> FakePurchaseAdapter:
+        shared_adapter.notify = inventory_changed
+        return shared_adapter
 
-    assert cp.ground_unit_orders.pending_orders(unit_type) == 1
-    assert first.purchase_groups[unit_type].amount_bought.text() == "<b>1</b>"
-    assert second.purchase_groups[unit_type].amount_bought.text() == "<b>1</b>"
+    monkeypatch.setattr(
+        "qt_ui.windows.basemenu.ground_forces.QArmorRecruitmentMenu."
+        "GroundUnitPurchaseAdapter",
+        make_shared_adapter,
+    )
+    menus: list[QArmorRecruitmentMenu] = []
+    for index in range(2):
+        game = SimpleNamespace(
+            settings=SimpleNamespace(enable_enemy_buy_sell=False),
+            faction_for=lambda player: SimpleNamespace(ground_units={unit_type}),
+            coalition_for=lambda player: SimpleNamespace(
+                budget=100, transfers=SimpleNamespace()
+            ),
+        )
+        cp = SimpleNamespace(
+            captured=Player.BLUE,
+            ground_unit_orders=SimpleNamespace(pending_orders=lambda _u: 0),
+            base=SimpleNamespace(total_units_of_type=lambda _u: 2),
+            has_ground_unit_source=lambda _game: True,
+        )
+        menus.append(
+            QArmorRecruitmentMenu(
+                cast(Any, cp),
+                cast(Any, SimpleNamespace(game=game, transfer_model=transfer_model)),
+            )
+        )
+
+    shared_adapter.buy(cast(Any, unit_type), 1)
+
+    assert shared_adapter.pending == 1
+    for index, menu in enumerate(menus):
+        assert (
+            menu.purchase_groups[unit_type].amount_bought.text() == "<b>1</b>"
+        ), f"menu {index} was not refreshed"
 
 
 def test_ground_purchase_does_not_refresh_frames_when_validation_fails(
@@ -494,9 +600,9 @@ def test_armor_recruitment_menu_uses_captured_faction_catalog(
         ),
         coalition_for=lambda player: SimpleNamespace(
             faction=blue_faction if player is Player.BLUE else red_faction,
+            player=player,
             transfers=SimpleNamespace(),
             budget=100,
-            player=player,
         ),
     )
     cp = SimpleNamespace(
@@ -510,29 +616,47 @@ def test_armor_recruitment_menu_uses_captured_faction_catalog(
     menu = QArmorRecruitmentMenu(cast(Any, cp), cast(Any, game_model))
 
     assert set(menu.purchase_groups) == {red_unit}
-    # With enemy buy/sell enabled and owned RED armor on base, the RED catalog
-    # offers direct sales (OPFOR cheat-mode feature).
     assert not menu.purchase_groups[red_unit].sell_button.isHidden()
 
 
-# ---------------------------------------------------------------------------
 # Row ordering and insertion
 # ---------------------------------------------------------------------------
 
 
-def test_transfer_create_emits_inventory_changed(app: QApplication) -> None:
-    """Creating a transfer emits the Qt inventory refresh notification."""
+def test_transfer_create_refreshes_motorpools_before_publishing(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Creating a transfer refreshes motorpools, then publishes, then notifies."""
     blue = _make_pending(Player.BLUE)
     game = _game_with_settings(blue, _make_pending(Player.RED))
+    origin = _cp("Alpha", captured=Player.BLUE)
+    destination = _cp("Bravo", captured=Player.BLUE)
+    order: list[str] = []
+    refreshes: list[tuple[tuple[Any, ...], bool, bool]] = []
+
+    def record_refresh(
+        *control_points: Any, events: Any, replan_opposing_coalition: bool
+    ) -> bool:
+        refreshes.append(
+            (control_points, replan_opposing_coalition, events is not None)
+        )
+        order.append("refresh")
+        return False
+
+    game.refresh_motorpools = record_refresh
+    monkeypatch.setattr(
+        "qt_ui.models.EventStream.put_nowait",
+        lambda events: order.append("publish"),
+    )
     model = TransferModel(_game_model(game))
     fired: list[int] = []
     model.inventory_changed.connect(lambda: fired.append(1))
 
-    origin = _cp("Alpha", captured=Player.BLUE)
-    destination = _cp("Bravo", captured=Player.BLUE)
     model.new_transfer(_transfer(origin, destination, Player.BLUE), datetime.now())
 
     assert fired == [1]
+    assert refreshes == [((origin, destination), True, True)]
+    assert order == ["refresh", "publish"]
 
 
 def test_transfer_cancel_emits_inventory_changed(app: QApplication) -> None:
@@ -541,13 +665,48 @@ def test_transfer_cancel_emits_inventory_changed(app: QApplication) -> None:
     transfer = _transfer(_cp("Alpha"), _cp("Bravo"), Player.BLUE)
     blue.new_transfer(transfer, datetime.now(), GameUpdateEvents())
     game = _game_with_settings(blue, _make_pending(Player.RED))
-    model = TransferModel(_game_model(game))
+    refreshes: list[tuple[Any, bool]] = []
+
+    def record_refresh(
+        *control_points: Any, events: Any, replan_opposing_coalition: bool
+    ) -> bool:
+        refreshes.append((control_points, replan_opposing_coalition))
+        return False
+
+    game.refresh_motorpools = record_refresh
+    game_model = _game_model(game)
+    model = TransferModel(game_model)
     fired: list[int] = []
     model.inventory_changed.connect(lambda: fired.append(1))
 
     model.cancel_transfer(transfer)
 
     assert fired == [1]
+    assert refreshes == [((transfer.origin, transfer.destination), True)]
+    game_model.red_ato_model.replace_from_game.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["new", "cancel"])
+def test_transfer_replan_resets_red_ato_model(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A replan rebuilds red.ato in place, so the red ATO view must reset."""
+    blue = _make_pending(Player.BLUE)
+    transfer = _transfer(_cp("Alpha"), _cp("Bravo"), Player.BLUE)
+    if action == "cancel":
+        blue.new_transfer(transfer, datetime.now(), GameUpdateEvents())
+    game = _game_with_settings(blue, _make_pending(Player.RED))
+    game.refresh_motorpools = lambda *_cps, events, replan_opposing_coalition: True
+    monkeypatch.setattr("qt_ui.models.EventStream.put_nowait", lambda events: None)
+    game_model = _game_model(game)
+    model = TransferModel(game_model)
+
+    if action == "new":
+        model.new_transfer(transfer, datetime.now())
+    else:
+        model.cancel_transfer(transfer)
+
+    game_model.red_ato_model.replace_from_game.assert_called_once_with(player=False)
 
 
 def test_sim_update_resets_rows_when_pending_transfers_are_replaced(
@@ -568,7 +727,7 @@ def test_sim_update_resets_rows_when_pending_transfers_are_replaced(
     model.inventory_changed.connect(lambda: inventory_refreshes.append(1))
 
     blue.pending_transfers = []
-    sim_controller.sim_update.emit(GameUpdateEvents())
+    sim_controller.sim_update.emit(GameUpdateEvents().update_supply_routes())
 
     assert model.rowCount() == 0
     assert resets == [1]
@@ -591,10 +750,61 @@ def test_sim_update_resets_rows_when_pending_transfer_is_removed(
     cast(Any, model).modelReset.connect(lambda: resets.append(1))
 
     blue.pending_transfers.remove(transfer)
-    sim_controller.sim_update.emit(GameUpdateEvents())
+    sim_controller.sim_update.emit(GameUpdateEvents().update_supply_routes())
 
     assert model.rowCount() == 0
     assert resets == [1]
+
+
+@pytest.mark.parametrize(
+    "mark_update",
+    [
+        lambda events: events.update_supply_routes(),
+        lambda events: events.update_tgo(object()),
+        lambda events: events.complete_simulation(),
+    ],
+    ids=["supply_routes", "tgo_update", "simulation_complete"],
+)
+def test_sim_update_resets_rows_on_transfer_relevant_events(
+    app: QApplication, mark_update: Any
+) -> None:
+    """Route, motorpool and completion events all refresh the model."""
+    blue = _make_pending(Player.BLUE)
+    transfer = _transfer(_cp("Alpha"), _cp("Bravo"), Player.BLUE)
+    blue.new_transfer(transfer, datetime.now(), GameUpdateEvents())
+    sim_controller = FakeSimController()
+    game = _game_with_settings(blue, _make_pending(Player.RED))
+    game_model = _game_model(game)
+    game_model.sim_controller = sim_controller
+    model = TransferModel(game_model)
+    resets: list[int] = []
+    cast(Any, model).modelReset.connect(lambda: resets.append(1))
+
+    sim_controller.sim_update.emit(mark_update(GameUpdateEvents()))
+
+    assert resets == [1]
+
+
+def test_sim_update_ignores_plain_simulation_tick(app: QApplication) -> None:
+    """A plain simulation tick must not reset rows or refresh inventory."""
+    blue = _make_pending(Player.BLUE)
+    transfer = _transfer(_cp("Alpha"), _cp("Bravo"), Player.BLUE)
+    blue.new_transfer(transfer, datetime.now(), GameUpdateEvents())
+    sim_controller = FakeSimController()
+    game = _game_with_settings(blue, _make_pending(Player.RED))
+    game_model = _game_model(game)
+    game_model.sim_controller = sim_controller
+    model = TransferModel(game_model)
+    resets: list[int] = []
+    inventory_refreshes: list[int] = []
+    cast(Any, model).modelReset.connect(lambda: resets.append(1))
+    model.inventory_changed.connect(lambda: inventory_refreshes.append(1))
+
+    sim_controller.sim_update.emit(GameUpdateEvents())
+
+    assert model.rowCount() == 1
+    assert resets == []
+    assert inventory_refreshes == []
 
 
 def test_blue_insert_precedes_visible_red_rows(app: QApplication) -> None:
@@ -635,30 +845,37 @@ def test_blue_insert_precedes_visible_red_rows(app: QApplication) -> None:
     )
 
 
-def test_authorized_red_insert_uses_snapshot_visibility(
+def test_red_insert_uses_live_authorization_before_visibility_sync(
     app: QApplication,
 ) -> None:
-    """An authorized RED transfer inserts only when RED rows are in the model."""
+    """RED mutations use the live setting; row visibility changes on sync."""
     blue = _make_pending(Player.BLUE)
     red = _make_pending(Player.RED)
     game = _game_with_settings(blue, red, enemy_buy_sell=False)
     model = TransferModel(_game_model(game))
     inserts: list[tuple[int, int]] = []
+    rejections: list[str] = []
     cast(Any, model).rowsInserted.connect(
         lambda parent, first, last: inserts.append((first, last))
     )
+    model.authorization_failed.connect(rejections.append)
 
-    # Authorization is live, while the row list is a visibility snapshot until
-    # sync_game_and_visibility is called.
-    game.settings.enable_enemy_buy_sell = True
     origin = _cp("Red Origin", captured=Player.RED)
     destination = _cp("Red Dest", captured=Player.RED)
     transfer = _transfer(origin, destination, Player.RED)
+
+    # The live setting flips, but the model snapshot is stale until sync.
+    game.settings.enable_enemy_buy_sell = True
     model.new_transfer(transfer, datetime.now())
 
     assert red.pending_transfers == [transfer]
+    assert rejections == []
     assert inserts == []
     assert model.rowCount() == 0
+
+    model.sync_game_and_visibility()
+    assert model.transfer_at_index(model.index(0, 0)) is transfer
+    assert model.rowCount() == 1
 
 
 def test_red_insert_appends(app: QApplication) -> None:
@@ -705,10 +922,12 @@ def test_hidden_red_insert_is_rejected_before_any_side_effect(
     inserts: list[tuple[int, int]] = []
     inventory_refreshes: list[int] = []
     published: list[GameUpdateEvents] = []
+    rejections: list[str] = []
     cast(Any, model).rowsInserted.connect(
         lambda parent, first, last: inserts.append((first, last))
     )
     model.inventory_changed.connect(lambda: inventory_refreshes.append(1))
+    model.authorization_failed.connect(rejections.append)
     monkeypatch.setattr("qt_ui.models.EventStream.put_nowait", published.append)
 
     origin = _cp("Red Origin", captured=Player.RED)
@@ -721,6 +940,10 @@ def test_hidden_red_insert_is_rejected_before_any_side_effect(
     assert model.rowCount() == 0
     assert published == []
     assert inventory_refreshes == []
+    assert rejections == [
+        "Cannot create the transfer from Red Origin to Red Dest: enemy "
+        "inventory management is disabled."
+    ]
 
 
 def test_neutral_insert_is_rejected_before_any_side_effect(
@@ -734,10 +957,12 @@ def test_neutral_insert_is_rejected_before_any_side_effect(
     inserts: list[tuple[int, int]] = []
     inventory_refreshes: list[int] = []
     published: list[GameUpdateEvents] = []
+    rejections: list[str] = []
     cast(Any, model).rowsInserted.connect(
         lambda parent, first, last: inserts.append((first, last))
     )
     model.inventory_changed.connect(lambda: inventory_refreshes.append(1))
+    model.authorization_failed.connect(rejections.append)
     monkeypatch.setattr("qt_ui.models.EventStream.put_nowait", published.append)
 
     origin = _cp("Neutral Origin", captured=Player.NEUTRAL)
@@ -751,6 +976,10 @@ def test_neutral_insert_is_rejected_before_any_side_effect(
     assert model.rowCount() == 0
     assert published == []
     assert inventory_refreshes == []
+    assert rejections == [
+        "Cannot create the transfer from Neutral Origin to Neutral Dest: "
+        "neutral bases cannot be managed."
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -773,10 +1002,12 @@ def test_hidden_red_cancel_is_rejected_before_any_side_effect(
     removals: list[tuple[int, int]] = []
     inventory_refreshes: list[int] = []
     published: list[GameUpdateEvents] = []
+    rejections: list[str] = []
     cast(Any, model).rowsRemoved.connect(
         lambda parent, first, last: removals.append((first, last))
     )
     model.inventory_changed.connect(lambda: inventory_refreshes.append(1))
+    model.authorization_failed.connect(rejections.append)
     monkeypatch.setattr("qt_ui.models.EventStream.put_nowait", published.append)
 
     model.cancel_transfer(transfer)
@@ -785,6 +1016,51 @@ def test_hidden_red_cancel_is_rejected_before_any_side_effect(
     assert removals == []
     assert published == []
     assert inventory_refreshes == []
+    assert rejections == [
+        "Cannot cancel the transfer from Red Origin to Red Dest: enemy "
+        "inventory management is disabled."
+    ]
+
+
+def test_stale_hidden_red_cancel_is_rejected_before_any_side_effect(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RED transfer absent from stale visible rows is rejected safely."""
+    blue = _make_pending(Player.BLUE)
+    red = _make_pending(Player.RED)
+    origin = _cp("Red Origin", captured=Player.RED)
+    destination = _cp("Red Dest", captured=Player.RED)
+    transfer = _transfer(origin, destination, Player.RED)
+    red.new_transfer(transfer, datetime.now(), GameUpdateEvents())
+    game = _game_with_settings(blue, red, enemy_buy_sell=False)
+    model = TransferModel(_game_model(game))
+    removals: list[tuple[int, int]] = []
+    inventory_refreshes: list[int] = []
+    published: list[GameUpdateEvents] = []
+    rejections: list[str] = []
+    cast(Any, model).rowsRemoved.connect(
+        lambda parent, first, last: removals.append((first, last))
+    )
+    model.inventory_changed.connect(lambda: inventory_refreshes.append(1))
+    model.authorization_failed.connect(rejections.append)
+    monkeypatch.setattr("qt_ui.models.EventStream.put_nowait", published.append)
+
+    # The live setting changes, but the model's visible-row snapshot is stale.
+    game.settings.enable_enemy_buy_sell = True
+
+    model.cancel_transfer(transfer)
+
+    assert red.pending_transfers == [transfer]
+    assert model.rowCount() == 0
+    assert removals == []
+    assert published == []
+    assert inventory_refreshes == []
+    # The stale-snapshot rejection is still surfaced even though the live
+    # setting would now authorize the cancel.
+    assert rejections == [
+        "Cannot cancel the transfer from Red Origin to Red Dest: enemy "
+        "inventory management is disabled."
+    ]
 
 
 def test_neutral_cancel_is_rejected_before_any_side_effect(
@@ -801,10 +1077,12 @@ def test_neutral_cancel_is_rejected_before_any_side_effect(
     removals: list[tuple[int, int]] = []
     inventory_refreshes: list[int] = []
     published: list[GameUpdateEvents] = []
+    rejections: list[str] = []
     cast(Any, model).rowsRemoved.connect(
         lambda parent, first, last: removals.append((first, last))
     )
     model.inventory_changed.connect(lambda: inventory_refreshes.append(1))
+    model.authorization_failed.connect(rejections.append)
     monkeypatch.setattr("qt_ui.models.EventStream.put_nowait", published.append)
 
     model.cancel_transfer(transfer)
@@ -814,6 +1092,10 @@ def test_neutral_cancel_is_rejected_before_any_side_effect(
     assert removals == []
     assert published == []
     assert inventory_refreshes == []
+    assert rejections == [
+        "Cannot cancel the transfer from Neutral Origin to Neutral Dest: "
+        "neutral bases cannot be managed."
+    ]
 
 
 def test_remove_uses_visible_row(app: QApplication) -> None:
@@ -1014,6 +1296,7 @@ def test_settings_apply_enqueues_all_motorpool_control_points(
     game = SimpleNamespace(
         theater=SimpleNamespace(controlpoints=[first, second]),
         compute_unculled_zones=lambda _events: None,
+        refresh_motorpools=lambda *cps, events: events.update_motorpools_at(*cps),
     )
     widget.game = cast(Any, game)
 
@@ -1094,6 +1377,27 @@ def test_settings_default_load_emits_once_and_syncs_transfer_visibility(
     assert fired == [1]
 
 
+def test_default_settings_without_json_emits_no_update(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """An existing default archive without Default.json is a failed load."""
+    import qt_ui.windows.settings.QSettingsWindow as qsw
+
+    widget = _settings_widget()
+    fired: list[int] = []
+    published: list[GameUpdateEvents] = []
+    widget.settings_applied.connect(lambda: fired.append(1))
+    monkeypatch.setattr(qsw, "settings_dir", lambda: tmp_path)
+    monkeypatch.setattr(qsw.EventStream, "put_nowait", published.append)
+    with zipfile.ZipFile(tmp_path / "Default.zip", "w") as archive:
+        archive.writestr("other.json", "{}")
+
+    widget.load_default_settings()
+
+    assert fired == []
+    assert published == []
+
+
 @pytest.mark.parametrize("loader", ["archive", "default"])
 def test_settings_load_enqueues_all_motorpool_control_points(
     app: QApplication,
@@ -1114,6 +1418,7 @@ def test_settings_load_enqueues_all_motorpool_control_points(
         SimpleNamespace(
             theater=SimpleNamespace(controlpoints=[first, second]),
             compute_unculled_zones=lambda _events: None,
+            refresh_motorpools=lambda *cps, events: events.update_motorpools_at(*cps),
         ),
     )
 
@@ -1175,6 +1480,77 @@ def test_transfer_submit_requires_eligible_destination(
 
     assert dialog.submit_button.isEnabled() is False
     assert submitted == []
+
+
+def test_transfer_submit_authorization_failure_is_visible(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model-rejected submit shows an error and keeps the dialog open."""
+    transfer_model = FakeTransferModel()
+    submitted: list[Any] = []
+    closed: list[int] = []
+    warnings: list[str] = []
+
+    def fake_submit(*args: Any, **kwargs: Any) -> None:
+        submitted.append((args, kwargs))
+        transfer_model.authorization_failed.emit("rejected by model")
+
+    monkeypatch.setattr(
+        "qt_ui.windows.basemenu.NewUnitTransferDialog.submit_transfer", fake_submit
+    )
+    monkeypatch.setattr(NewUnitTransferDialog, "close", lambda _self: closed.append(1))
+    monkeypatch.setattr(
+        "qt_ui.windows.basemenu.NewUnitTransferDialog.QMessageBox.warning",
+        lambda _parent, _title, text, *_rest: warnings.append(text),
+    )
+    dialog = NewUnitTransferDialog.__new__(NewUnitTransferDialog)
+    cast(Any, dialog).submit_button = QPushButton()
+    cast(Any, dialog).transfer_panel = SimpleNamespace(transfers={"tank": 1})
+    cast(Any, dialog).dest_panel = SimpleNamespace(
+        current=object(), request_airlift=False
+    )
+    cast(Any, dialog).game_model = SimpleNamespace(
+        sim_controller=SimpleNamespace(current_time_in_sim=0),
+        transfer_model=transfer_model,
+    )
+    cast(Any, dialog).origin = object()
+    # __init__ was skipped above; wire the model signal as the constructor would.
+    transfer_model.authorization_failed.connect(dialog.on_authorization_failed)
+
+    dialog.on_submit()
+
+    assert submitted != []
+    assert warnings == ["rejected by model"]
+    assert closed == []
+
+
+def test_transfer_submit_success_closes_dialog(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An accepted submit closes the dialog."""
+    transfer_model = FakeTransferModel()
+    closed: list[int] = []
+    monkeypatch.setattr(
+        "qt_ui.windows.basemenu.NewUnitTransferDialog.submit_transfer",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(NewUnitTransferDialog, "close", lambda _self: closed.append(1))
+    dialog = NewUnitTransferDialog.__new__(NewUnitTransferDialog)
+    cast(Any, dialog).submit_button = QPushButton()
+    cast(Any, dialog).transfer_panel = SimpleNamespace(transfers={"tank": 1})
+    cast(Any, dialog).dest_panel = SimpleNamespace(
+        current=object(), request_airlift=False
+    )
+    cast(Any, dialog).game_model = SimpleNamespace(
+        sim_controller=SimpleNamespace(current_time_in_sim=0),
+        transfer_model=transfer_model,
+    )
+    cast(Any, dialog).origin = object()
+    cast(Any, dialog).submit_error = None
+
+    dialog.on_submit()
+
+    assert closed == [1]
 
 
 def test_cancelled_settings_load_emits_no_settings_applied(

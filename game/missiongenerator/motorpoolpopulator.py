@@ -12,7 +12,7 @@ from game.ground_forces.ai_ground_planner import reserve_armor_for
 from game.point_with_heading import PointWithHeading
 from game.theater.controlpoint import ControlPoint, ControlPointType
 from game.theater.theatergroup import TheaterGroup, TheaterUnit
-from game.theater.theatergroundobject import MotorpoolGroundObject, _select_capped
+from game.theater.theatergroundobject import MotorpoolGroundObject
 
 if TYPE_CHECKING:
     from game.game import Game
@@ -32,6 +32,41 @@ def motorpool_identity(
     original_name: str, location: PointWithHeading
 ) -> MotorpoolIdentity:
     return (original_name, location.x, location.y, location.heading.degrees)
+
+
+def select_capped(
+    reserve: dict[GroundUnitType, int], cap: int
+) -> dict[GroundUnitType, int]:
+    """Proportionally reduce ``reserve`` so its counts sum to at most ``cap``,
+    using the largest-remainder method (keeps a representative spread of types).
+    Ties are broken by ``variant_id`` so allocation is deterministic across
+    turns, which the motorpool projection reconciliation relies on. Returns a
+    copy of ``reserve`` unchanged when it already fits under the cap."""
+    total = sum(reserve.values())
+    if total <= cap:
+        return {ut: n for ut, n in reserve.items() if n > 0}
+    exact = {ut: count * cap / total for ut, count in reserve.items()}
+    floors = {ut: int(v) for ut, v in exact.items()}
+    remaining = cap - sum(floors.values())
+    if remaining > 0:
+        # Largest fractional remainders first, then original count, then
+        # variant_id for a stable, deterministic tie-break.
+        by_frac = sorted(
+            reserve,
+            key=lambda ut: (-(exact[ut] - floors[ut]), -reserve[ut], ut.variant_id),
+        )
+        for ut in by_frac[:remaining]:
+            floors[ut] += 1
+    return {ut: n for ut, n in floors.items() if n > 0}
+
+
+def motorpools_at(control_point: ControlPoint) -> list[MotorpoolGroundObject]:
+    """The control point's motorpool TGOs, in authored ground-object order."""
+    return [
+        tgo
+        for tgo in control_point.ground_objects
+        if isinstance(tgo, MotorpoolGroundObject)
+    ]
 
 
 ProjectionKey = tuple[UUID, str, int]
@@ -57,7 +92,6 @@ class _DesiredUnit:
     key: ProjectionKey
     tgo: MotorpoolGroundObject
     unit_type: GroundUnitType
-    grid_index: int
 
 
 def _projected_motorpool_units(
@@ -66,16 +100,14 @@ def _projected_motorpool_units(
     if cap <= 0 or not motorpools:
         return []
     reserve = reserve_armor_for(motorpools[0].control_point)
-    selected = _select_capped(reserve, cap)
-    expanded = [
-        unit_type
-        for unit_type in sorted(selected, key=lambda item: item.variant_id)
-        for _ in range(selected[unit_type])
-    ]
-    return [
-        (motorpools[slot % len(motorpools)], unit_type)
-        for slot, unit_type in enumerate(expanded)
-    ]
+    selected = select_capped(reserve, cap)
+    projected: list[tuple[MotorpoolGroundObject, GroundUnitType]] = []
+    # Deal each unit type on its own slot counter so a change in one type's
+    # count never shifts another type's placements between motorpools.
+    for unit_type in sorted(selected, key=lambda item: item.variant_id):
+        for slot in range(selected[unit_type]):
+            projected.append((motorpools[slot % len(motorpools)], unit_type))
+    return projected
 
 
 def projected_motorpool_counts(
@@ -86,6 +118,13 @@ def projected_motorpool_counts(
     for tgo, _unit_type in _projected_motorpool_units(motorpools, cap):
         counts[tgo.id] += 1
     return dict(counts)
+
+
+def projected_motorpool_count(motorpool: MotorpoolGroundObject, cap: int) -> int:
+    """Return the shared-cap projected unit count for one motorpool TGO."""
+    return projected_motorpool_counts(motorpools_at(motorpool.control_point), cap).get(
+        motorpool.id, 0
+    )
 
 
 class MotorpoolPopulator:
@@ -176,11 +215,7 @@ class MotorpoolPopulator:
         cap: int = self.game.settings.motorpool_spawn_cap
         enabled: bool = self.game.settings.motorpool_enabled
         for cp in control_points:
-            motorpools = [
-                tgo
-                for tgo in cp.ground_objects
-                if isinstance(tgo, MotorpoolGroundObject)
-            ]
+            motorpools = motorpools_at(cp)
             if not motorpools:
                 continue
             self._backfill_projection_keys(motorpools)
@@ -191,7 +226,6 @@ class MotorpoolPopulator:
         self, motorpools: list[MotorpoolGroundObject], cap: int
     ) -> list[_DesiredUnit]:
         ordinals: defaultdict[tuple[UUID, str], int] = defaultdict(int)
-        grid_indices: defaultdict[UUID, int] = defaultdict(int)
         desired: list[_DesiredUnit] = []
         for tgo, unit_type in _projected_motorpool_units(motorpools, cap):
             slice_key = (tgo.id, unit_type.variant_id)
@@ -201,11 +235,9 @@ class MotorpoolPopulator:
                     (tgo.id, unit_type.variant_id, ordinal),
                     tgo,
                     unit_type,
-                    grid_indices[tgo.id],
                 )
             )
             ordinals[slice_key] += 1
-            grid_indices[tgo.id] += 1
         return desired
 
     @staticmethod

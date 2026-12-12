@@ -547,7 +547,10 @@ class QSettingsWidget(QtWidgets.QWizardPage, SettingsContainer):
         events = GameUpdateEvents()
         events.refresh_game_state = True
         self.game.compute_unculled_zones(events)
-        events.update_motorpools_at(*self.game.theater.controlpoints)
+        # Settings changes refresh and publish every motorpool but never replan
+        # ATOs; reconciliation happens here on the Qt thread because payload
+        # serialization no longer reconciles.
+        self.game.refresh_motorpools(*self.game.theater.controlpoints, events=events)
         EventStream.put_nowait(events)
         GameUpdateSignal.get_instance().updateGame(self.game)
 
@@ -626,14 +629,15 @@ class QSettingsWidget(QtWidgets.QWizardPage, SettingsContainer):
         if default_zip_path.exists():
             with zipfile.ZipFile(default_zip_path, "r") as zf:
                 filename = [n for n in zf.namelist() if n.lower() == "default.json"]
-                if filename:
-                    filename = filename[0]
-                    settings_data = json.loads(
-                        zf.read(filename).decode("utf-8"),
-                        object_hook=self.settings.obj_hook,
-                    )
-                    self.settings.__setstate__(settings_data)
-                    self.update_from_settings()
+                if not filename:
+                    return
+                filename = filename[0]
+                settings_data = json.loads(
+                    zf.read(filename).decode("utf-8"),
+                    object_hook=self.settings.obj_hook,
+                )
+                self.settings.__setstate__(settings_data)
+                self.update_from_settings()
         else:
             if self.settings is None:
                 default_settings = Settings()

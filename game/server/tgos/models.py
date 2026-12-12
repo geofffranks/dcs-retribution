@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import TYPE_CHECKING, Optional
 from uuid import UUID
 
@@ -11,7 +10,10 @@ from game.data.groups import GroupTask
 from game.dcs.groundunittype import GroundUnitType
 from game.ground_forces.ai_ground_planner import reserve_armor_for
 from game.intel import SiteHealth, SiteIntel
-from game.missiongenerator.motorpoolpopulator import MotorpoolPopulator, _select_capped
+from game.missiongenerator.motorpoolpopulator import (
+    motorpools_at,
+    select_capped,
+)
 from game.sidc import Status, SymbolIdentificationCode
 from game.server.leaflet import LeafletPoint
 from game.theater.theatergroundobject import MotorpoolGroundObject, ShipGroundObject
@@ -36,9 +38,10 @@ class TgoJs(BaseModel):
     position: LeafletPoint
     units: list[str]  # TODO: Event stream
     reserve_units: list[str]
-    expected_inventory: list[AggregateGroundUnitEntry]
-    unrendered_reserve: list[AggregateGroundUnitEntry]
-    in_transit_units: list[AggregateGroundUnitEntry]
+    expected_inventory: Optional[list[AggregateGroundUnitEntry]]
+    unrendered_reserve: Optional[list[AggregateGroundUnitEntry]]
+    in_transit_units: Optional[list[AggregateGroundUnitEntry]]
+    inbound_units: Optional[list[AggregateGroundUnitEntry]]
     threat_ranges: list[float]  # TODO: Event stream
     detection_ranges: list[float]  # TODO: Event stream
     dead: bool  # TODO: Event stream
@@ -90,54 +93,37 @@ class TgoJs(BaseModel):
         ):
             destination = LeafletPoint.from_latlng(tgo.target_position.latlng())
         reserve_units: list[str] = []
-        expected_inventory: list[AggregateGroundUnitEntry] = []
-        unrendered_reserve: list[AggregateGroundUnitEntry] = []
-        in_transit_units: list[AggregateGroundUnitEntry] = []
+        expected_inventory: Optional[list[AggregateGroundUnitEntry]] = None
+        unrendered_reserve: Optional[list[AggregateGroundUnitEntry]] = None
+        in_transit_units: Optional[list[AggregateGroundUnitEntry]] = None
+        inbound_units: Optional[list[AggregateGroundUnitEntry]] = None
         if isinstance(tgo, MotorpoolGroundObject):
-            MotorpoolPopulator(
-                tgo.control_point.coalition.game
-            ).populate_control_points([tgo.control_point])
             reserve_units = [unit.display_name for unit in tgo.units]
-            motorpools = [
-                other
-                for other in tgo.control_point.ground_objects
-                if isinstance(other, MotorpoolGroundObject)
-            ]
+            motorpools = motorpools_at(tgo.control_point)
             if motorpools and motorpools[0] is tgo:
-                reserve = reserve_armor_for(tgo.control_point)
-                pending_orders = tgo.control_point.ground_unit_orders.units
-                current_inventory = {
-                    unit_type: tgo.control_point.base.total_units_of_type(unit_type)
-                    for unit_type in set(tgo.control_point.base.armor)
-                    | set(pending_orders)
-                }
-                expected_inventory = TgoJs._aggregate_entries(
-                    {
-                        unit_type: count
-                        + tgo.control_point.ground_unit_orders.pending_orders(unit_type)
-                        for unit_type, count in current_inventory.items()
-                    }
-                )
-                settings = tgo.control_point.coalition.game.settings
-                selected = (
-                    _select_capped(reserve, settings.motorpool_spawn_cap)
-                    if settings.motorpool_enabled
-                    else {}
-                )
-                unrendered_reserve = TgoJs._aggregate_entries(
-                    {
-                        unit_type: count - selected.get(unit_type, 0)
-                        for unit_type, count in reserve.items()
-                    }
-                )
-                transit: defaultdict[GroundUnitType, int] = defaultdict(int)
-                for coalition in tgo.control_point.coalition.game.coalitions:
-                    for transfer in coalition.transfers:
-                        if transfer.origin != tgo.control_point:
-                            continue
-                        for unit_type, count in transfer.units.items():
-                            transit[unit_type] += count
-                in_transit_units = TgoJs._aggregate_entries(dict(transit))
+                control_point = tgo.control_point
+                if control_point.detailed_ground_inventory_visible:
+                    reserve = reserve_armor_for(control_point)
+                    settings = control_point.coalition.game.settings
+                    selected = (
+                        select_capped(reserve, settings.motorpool_spawn_cap)
+                        if settings.motorpool_enabled
+                        else {}
+                    )
+                    unrendered_reserve = TgoJs._aggregate_entries(
+                        {
+                            unit_type: count - selected.get(unit_type, 0)
+                            for unit_type, count in reserve.items()
+                        }
+                    )
+                    buckets = control_point.ground_inventory_buckets()
+                    expected_inventory = TgoJs._aggregate_entries(
+                        buckets.expected_inventory
+                    )
+                    inbound_units = TgoJs._aggregate_entries(buckets.inbound_units)
+                    in_transit_units = TgoJs._aggregate_entries(
+                        buckets.in_transit_units
+                    )
         return TgoJs(
             id=tgo.id,
             name=tgo.name,
@@ -150,6 +136,7 @@ class TgoJs(BaseModel):
             expected_inventory=expected_inventory,
             unrendered_reserve=unrendered_reserve,
             in_transit_units=in_transit_units,
+            inbound_units=inbound_units,
             threat_ranges=threat_ranges,
             detection_ranges=detection_ranges,
             dead=tgo.is_dead,
@@ -205,9 +192,10 @@ class TgoJs(BaseModel):
             position=fog.snapshot_position(game, site_intel.position),
             units=[unit.unit_type for unit in site_intel.units if unit.alive],
             reserve_units=[],
-            expected_inventory=[],
-            unrendered_reserve=[],
-            in_transit_units=[],
+            expected_inventory=None,
+            unrendered_reserve=None,
+            in_transit_units=None,
+            inbound_units=None,
             threat_ranges=[],
             detection_ranges=[],
             dead=site_intel.is_destroyed,

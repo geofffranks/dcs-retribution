@@ -12,10 +12,7 @@ import {
   setHoveredEmitter,
 } from "../../api/mapSlice";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
-import {
-  MovementPath,
-  MovementPathHandle,
-} from "../controlpoints/MovementPath";
+import { MovementPath, MovementPathHandle } from "../controlpoints/MovementPath";
 import { TgoTooltip, TgoTooltipContent, iconForTgo } from "./shared";
 import { LatLng, Marker as LMarker, LatLngLiteral } from "leaflet";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";

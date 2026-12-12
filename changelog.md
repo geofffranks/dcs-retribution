@@ -19,6 +19,7 @@
 * **[Development]** Run Python, Lua, React, and integration tests with one command on Windows and Linux.
 * **[Development]** The unified Lua stage runs every repository Lua unit test under Lua 5.1, and client type-only assertions stay in the TypeScript typecheck.
 * **[Missions]** Add player-required Recon and KICAS search missions, explicit intelligence reporting, optional persistent campaign fog, and KICAS wingman clearance and civilian-collateral consequences.
+* **[Campaigns]** A campaign air-defense group named with the prefix `FIXED` (e.g. `FIXED SA-2 Damascus`) generates exactly as drawn: every unit at its own position and heading, instead of a stock layout at the group's first unit. Support units the owning faction cannot field are left out, and a faction with a different SAM puts its own radars and launchers on the drawn spots.
 * **[UX]** Add the ability to buy and sell aircraft for OPFOR squadrons through the air wing and squadron dialogs when the "Enable OPFOR Buy/Sell actions" cheat is enabled. Transactions use OPFOR's budget, making it easier for users who want to create missions for the OPFOR side.
 * **[Modding]** Added support for the CurrentHill Iran Military Assets pack: the Shahed-136 launcher, two IRGCN fast-attack craft, and a new `[CH] Iran 2020` faction, behind a New Game mods checkbox. (#886)
 * **[Mission Generator]** Fixed-wing troop transports can now fly Air Assault missions by CTLD paradrop: any troop-capable transport (C-47, C-130, An-26B, Il-76MD, C-17A, the official C-130J-30 module, the Anubis Hercules mod) plans the mission with troops preloaded and a run-in over the target zone. A player "Unload / Extract Troops" while airborne jumps the stick (troops land after a real descent and assault the zone); AI transports release automatically over their target zone. Grounded unloads and all helicopter behavior are unchanged, and troop preloading now retries until delayed (late-activated) transports actually spawn.
@@ -54,7 +55,7 @@
 * **[Flight Plans]** Renaming a waypoint in the flight-plan list now propagates to the aircraft CDU/HUD and the kneeboard, not just the list — one name in all three places (#695).
 * **[Campaigns]** Ability to define motor pool objects which spawn reserve armor
 * **[Mission Planning]** Autoplanner targets eligible motorpool reserve armor with prioritized armed-recon flights
-* **[UX]** Show motorpool reserve, in-transit, and expected inventory in Qt and React views with live updates
+* **[UX]** Show motorpool reserve, outbound and inbound transfers, and expected inventory in Qt and React views with live updates; hide enemy inventory details unless enemy buy/sell is enabled
 * **[Campaigns]** Motorpool placement is Garage_A-anchored and empty reserve pools are excluded from attack planning; updated placement measurements are documented.
 * **[UX]** Add the ability to filter campaigns by version, map, and performance
 * **[Engine]** Bump campaign version to 10.9 for motorpool support
@@ -64,9 +65,9 @@
 * **[Performance]** Generated missions no longer run MIST's scheduler or maintain its unit database. Skynet IADS queries each radar contact's description once per update, base-capture triggers check their flag before scanning ground units, and Pretense looks up trigger zones from an index.
 * **[Modding]** Update CurrentHill Ukraine Military Assets pack to v2.0.0: the BTR-4, Su-24MU and MiG-29MU2 use the mod's new unit IDs, and the T-64BV and T-84 Oplot-M now use the native DCS versions (old saves migrate automatically). The AASM-250 is dropped because the mod does not load it.
 * **[Campaign]** New campaign: Syria - Anatolian Reach, by RetLab, with the blue faction trimmed from Starfire's USA-Israel 2000
-* **[Campaign]** New campaign: Germany - Fulda Gap 1985 (Cold War Germany map), by RetLab, built on Starfire's Crossing the Rubicon, SAM sites from Carsten's Cold War Germany Framework
+* **[Campaign]** New campaign: Germany - Fulda Gap 1985 (Cold War Germany map), by RetLab, built on Starfire's Crossing the Rubicon, SAM sites from Carsten's Cold War Germany Framework and S3ntry's Germany CW Template, drawn as FIXED sites
 * **[Campaign]** New campaign: Afghanistan - Red Bear 1985, by RetLab, with scenery targets from Starfire's Graveyard of Empires and Clash of the Titans
-* **[Campaign]** New campaign: Germany - Northern Shield 1988 (Cold War Germany map), by RetLab, built on Starfire's Crossing the Rubicon, SAM sites from Carsten's Cold War Germany Framework
+* **[Campaign]** New campaign: Germany - Northern Shield 1988 (Cold War Germany map), by RetLab, built on Starfire's Crossing the Rubicon, SAM sites from Carsten's Cold War Germany Framework and S3ntry's Germany CW Template, drawn as FIXED sites
 
 ## Fixes
 * **[Mission Generation]** A payload with an empty pylon was thrown away whole and the aircraft was planned carrying nothing at all: the Tornado IDS strike fit leaves four stations free, so a Tornado sent on a strike flew with no bombs.

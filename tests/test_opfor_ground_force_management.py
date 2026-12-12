@@ -4,7 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 import typing
 from typing import Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 import pytest
 from PySide6.QtCore import QPoint
@@ -86,18 +86,26 @@ def test_red_transfer_model_routes_transfer_to_red_collection_when_enabled() -> 
     red_transfers = MagicMock(pending_transfer_count=0)
     blue_transfers = MagicMock(pending_transfer_count=0)
     game = SimpleNamespace(
+        refresh_motorpools=lambda *_cps, **_kwargs: False,
         settings=SimpleNamespace(enable_enemy_buy_sell=True),
         coalition_for=lambda player: SimpleNamespace(
             transfers=red_transfers if player is Player.RED else blue_transfers
         ),
     )
     model = TransferModel(cast(Any, SimpleNamespace(game=game)))
-    transfer = cast(Any, SimpleNamespace(player=Player.RED))
+    transfer = cast(
+        Any,
+        SimpleNamespace(
+            player=Player.RED,
+            origin=SimpleNamespace(name="Origin"),
+            destination=SimpleNamespace(name="Destination"),
+        ),
+    )
 
     now = cast(Any, SimpleNamespace())
     model.new_transfer(transfer, now)
 
-    red_transfers.new_transfer.assert_called_once_with(transfer, now)
+    red_transfers.new_transfer.assert_called_once_with(transfer, now, ANY)
     blue_transfers.new_transfer.assert_not_called()
 
 
@@ -148,11 +156,18 @@ def test_transfer_rejects_collection_owner_mismatch_without_assert() -> None:
         pending.validate_transfer(transfer)
 
 
+def _coalition_holding(player: Player, transfer: Any) -> Any:
+    transfers = SimpleNamespace(
+        pending_transfers=[transfer], convoys=[], cargo_ships=[]
+    )
+    return SimpleNamespace(player=player, transfers=transfers)
+
+
 def test_transfer_migration_backfills_missing_owner() -> None:
     transfer = SimpleNamespace()
-    coalition = SimpleNamespace(player=Player.RED)
+    coalition = _coalition_holding(Player.RED, transfer)
 
-    Migrator._normalize_single_transfer_player(transfer, coalition)
+    Migrator._repair_transfer_owners(coalition)
 
     assert transfer.player is Player.RED
 
@@ -261,8 +276,12 @@ def test_transfer_model_refreshes_rows_when_red_visibility_changes(
 
 
 def test_red_transfer_model_maps_rows_and_cancels_red_transfer() -> None:
-    red_transfer = cast(Any, SimpleNamespace(player=Player.RED))
-    blue_transfer = cast(Any, SimpleNamespace(player=Player.BLUE))
+    endpoints = {
+        "origin": SimpleNamespace(name="Origin"),
+        "destination": SimpleNamespace(name="Destination"),
+    }
+    red_transfer = cast(Any, SimpleNamespace(player=Player.RED, **endpoints))
+    blue_transfer = cast(Any, SimpleNamespace(player=Player.BLUE, **endpoints))
     red_transfers = MagicMock(
         pending_transfer_count=1,
         pending_transfers=[red_transfer],
@@ -272,6 +291,7 @@ def test_red_transfer_model_maps_rows_and_cancels_red_transfer() -> None:
         pending_transfers=[blue_transfer],
     )
     game = SimpleNamespace(
+        refresh_motorpools=lambda *_cps, **_kwargs: False,
         settings=SimpleNamespace(enable_enemy_buy_sell=True),
         coalition_for=lambda player: SimpleNamespace(
             transfers=red_transfers if player is Player.RED else blue_transfers
@@ -283,24 +303,25 @@ def test_red_transfer_model_maps_rows_and_cancels_red_transfer() -> None:
     assert model.transfer_at_index(model.index(1, 0)) is red_transfer
     model.cancel_transfer_at_index(model.index(1, 0))
 
-    red_transfers.cancel_transfer.assert_called_once_with(red_transfer)
+    red_transfers.cancel_transfer.assert_called_once_with(red_transfer, ANY)
     blue_transfers.cancel_transfer.assert_not_called()
 
 
 @typing.no_type_check
-def test_legacy_boolean_transfer_owner_is_preserved_and_validated() -> None:
+def test_legacy_boolean_transfer_owner_is_backfilled_and_conflicts_repaired() -> None:
     transfer = SimpleNamespace(player=True)
-    blue_coalition = SimpleNamespace(player=Player.BLUE)
-    Migrator._normalize_single_transfer_player(transfer, blue_coalition)
+    blue_coalition = _coalition_holding(Player.BLUE, transfer)
+    Migrator._repair_transfer_owners(blue_coalition)
     assert transfer.player is Player.BLUE
 
     transfer.player = False
-    red_coalition = SimpleNamespace(player=Player.RED)
-    Migrator._normalize_single_transfer_player(transfer, red_coalition)
+    red_coalition = _coalition_holding(Player.RED, transfer)
+    Migrator._repair_transfer_owners(red_coalition)
     assert transfer.player is Player.RED
 
-    with pytest.raises(RuntimeError, match="owner"):
-        Migrator._normalize_single_transfer_player(transfer, blue_coalition)
+    # The holding coalition wins over a conflicting persisted owner.
+    Migrator._repair_transfer_owners(blue_coalition)
+    assert transfer.player is Player.BLUE
 
 
 @typing.no_type_check
@@ -482,7 +503,8 @@ def test_capture_then_cancel_does_not_refund_units_to_enemy_owned_origin() -> No
         ),
     )
     origin.base.commission_units({unit_type: 1})
-    pending = PendingTransfers(cast(Any, SimpleNamespace()), Player.RED)
+    game = SimpleNamespace(refresh_motorpools=lambda *_cps, **_kwargs: False)
+    pending = PendingTransfers(cast(Any, game), Player.RED)
     transfer = TransferOrder(origin, destination, {unit_type: 1}, player=Player.RED)
     origin.base.commit_losses(transfer.units)
     pending.pending_transfers.append(transfer)
@@ -560,6 +582,7 @@ def test_transfer_model_does_not_begin_insert_for_rejected_transfer(
     red_transfers = PendingTransfers(cast(Any, SimpleNamespace()), Player.RED)
     blue_transfers = PendingTransfers(cast(Any, SimpleNamespace()), Player.BLUE)
     game = SimpleNamespace(
+        refresh_motorpools=lambda *_cps, **_kwargs: False,
         settings=SimpleNamespace(enable_enemy_buy_sell=True),
         coalition_for=lambda player: SimpleNamespace(
             transfers=red_transfers if player is Player.RED else blue_transfers
@@ -588,7 +611,14 @@ def test_red_transfer_model_rejects_mutation_when_cheat_is_disabled() -> None:
         coalition_for=lambda _player: SimpleNamespace(transfers=transfers),
     )
     model = TransferModel(cast(Any, SimpleNamespace(game=game)))
-    transfer = cast(Any, SimpleNamespace(player=Player.RED))
+    transfer = cast(
+        Any,
+        SimpleNamespace(
+            player=Player.RED,
+            origin=SimpleNamespace(name="Origin"),
+            destination=SimpleNamespace(name="Destination"),
+        ),
+    )
 
     # The unified TransferModel keeps the inventory-status behavior its final
     # review approved: an unauthorized RED mutation is a silent no-op rather

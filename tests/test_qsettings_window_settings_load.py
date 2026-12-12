@@ -59,6 +59,7 @@ def test_archive_load_publishes_without_rewriting_loaded_values(
     game = SimpleNamespace(computed=[])
     game.compute_unculled_zones = lambda events: game.computed.append(events)
     game.theater = SimpleNamespace(controlpoints=[])
+    game.refresh_motorpools = lambda *_cps, **_kwargs: False
     archive = tmp_path / "Loaded.zip"
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("Loaded.json", json.dumps({"value": "archive"}))
@@ -94,6 +95,7 @@ def test_default_load_publishes_without_rewriting_loaded_values(
     game = SimpleNamespace(computed=[])
     game.compute_unculled_zones = lambda events: game.computed.append(events)
     game.theater = SimpleNamespace(controlpoints=[])
+    game.refresh_motorpools = lambda *_cps, **_kwargs: False
     with zipfile.ZipFile(tmp_path / "Default.zip", "w") as zf:
         zf.writestr("Default.json", json.dumps({"value": "default"}))
 

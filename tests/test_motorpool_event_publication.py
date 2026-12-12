@@ -20,7 +20,6 @@ from __future__ import annotations
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, Iterator, cast
-from unittest.mock import MagicMock
 
 from dcs.vehicles import Armor
 
@@ -54,6 +53,14 @@ class HashableCP(SimpleNamespace):
 
 def _unit_type() -> GroundUnitType:
     return next(GroundUnitType.for_dcs_type(Armor.M_1_Abrams))
+
+
+def _refresh_motorpools(
+    *control_points: Any, events: GameUpdateEvents, **_: Any
+) -> None:
+    """Test stand-in for Game.refresh_motorpools: marks the affected motorpool
+    TGOs in the given accumulator, as the game-thread helper does."""
+    events.update_motorpools_at(*control_points)
 
 
 def _motorpool_tgo(cp: Any, name: str = "pool") -> MotorpoolGroundObject:
@@ -94,12 +101,13 @@ def _make_pending(
     player: Player = Player.BLUE,
     stub_arrange: bool = True,
 ) -> PendingTransfers:
+    network = SimpleNamespace(
+        shortest_path_between=lambda _origin, destination: [destination],
+    )
     game = SimpleNamespace(
-        # Unified new_transfer validates reachability before mutating; give the
-        # stub network a shortest_path_between that always succeeds.
-        transit_network_for=lambda _p: SimpleNamespace(
-            shortest_path_between=lambda _o, _d: []
-        ),
+        db=SimpleNamespace(flights=[]),
+        refresh_motorpools=_refresh_motorpools,
+        transit_network_for=lambda _p: network,
         ato_for=lambda _p: SimpleNamespace(
             add_package=lambda _pkg: None,
             remove_package=lambda _pkg: None,
@@ -135,6 +143,15 @@ import pytest  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("captured_endpoint", ["origin", "destination"])
+def test_transfer_validation_rejects_changed_owner(captured_endpoint: str) -> None:
+    origin, destination = _cp("origin"), _cp("destination")
+    transfer = TransferOrder(origin, destination, {_unit_type(): 1}, player=Player.BLUE)
+    getattr(transfer, captured_endpoint).captured = Player.RED
+    with pytest.raises(ValueError, match=captured_endpoint):
+        _make_pending().validate_transfer(transfer)
+
+
 def test_transfer_create_emits_one_final_motorpool_update(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -151,8 +168,10 @@ def test_transfer_create_emits_one_final_motorpool_update(
 
     pending.new_transfer(transfer, datetime.now(), events)
 
-    # The motorpool at the origin must be in the event set exactly once.
+    # The motorpools at both ends must be in the event set exactly once: the
+    # origin reserve dropped, and the destination gained an inbound transfer.
     assert cp.ground_objects[0] in events.updated_tgos
+    assert destination.ground_objects[0] in events.updated_tgos
     assert events.updated_supply_routes
     # No internal publication.
     assert pubs == []
@@ -173,10 +192,16 @@ def test_transfer_cancel_emits_one_final_motorpool_update(
     events = GameUpdateEvents()
     pending.new_transfer(transfer, datetime.now(), events)
 
+    position = _cp("en route")
+    transfer.position = position
     cancel_events = GameUpdateEvents()
     pending.cancel_transfer(transfer, cancel_events)
 
+    assert position.base.total_units_of_type(unit_type) == 1
+    assert cp.base.total_units_of_type(unit_type) == 0
+    assert position.ground_objects[0] in cancel_events.updated_tgos
     assert cp.ground_objects[0] in cancel_events.updated_tgos
+    assert destination.ground_objects[0] in cancel_events.updated_tgos
     assert cancel_events.updated_supply_routes
     assert pubs == []
 
@@ -196,6 +221,7 @@ def test_transfer_create_publishes_when_events_are_omitted(
 
     assert len(pubs) == 1
     assert cp.ground_objects[0] in pubs[0].updated_tgos
+    assert destination.ground_objects[0] in pubs[0].updated_tgos
     assert pubs[0].updated_supply_routes
 
 
@@ -216,6 +242,7 @@ def test_transfer_cancel_publishes_when_events_are_omitted(
 
     assert len(pubs) == 1
     assert cp.ground_objects[0] in pubs[0].updated_tgos
+    assert destination.ground_objects[0] in pubs[0].updated_tgos
     assert pubs[0].updated_supply_routes
 
 
@@ -381,6 +408,7 @@ def test_ground_purchase_emits_one_final_motorpool_update(
     )
     game = SimpleNamespace(
         settings=SimpleNamespace(enable_enemy_buy_sell=False),
+        refresh_motorpools=_refresh_motorpools,
     )
     cp.has_ground_unit_source = lambda _g: True
     adapter = GroundUnitPurchaseAdapter(
@@ -414,6 +442,7 @@ def test_ground_purchase_publishes_partial_mutation_before_later_failure(
     coalition.adjust_budget = adjust_budget
     game = SimpleNamespace(
         settings=SimpleNamespace(enable_enemy_buy_sell=False),
+        refresh_motorpools=_refresh_motorpools,
     )
     sources = iter((True, False))
     cp.has_ground_unit_source = lambda _g: next(sources)
@@ -453,6 +482,7 @@ def test_ground_sell_publishes_partial_cancellation_before_later_failure(
     coalition.adjust_budget = adjust_budget
     game = SimpleNamespace(
         settings=SimpleNamespace(enable_enemy_buy_sell=False),
+        refresh_motorpools=_refresh_motorpools,
     )
     adapter = GroundUnitPurchaseAdapter(
         cast(Any, cp), cast(Any, coalition), cast(Any, game)
@@ -482,6 +512,7 @@ def test_ground_purchase_validation_failure_does_not_publish(
     )
     game = SimpleNamespace(
         settings=SimpleNamespace(enable_enemy_buy_sell=False),
+        refresh_motorpools=_refresh_motorpools,
     )
     cp.has_ground_unit_source = lambda _g: True
     adapter = GroundUnitPurchaseAdapter(
@@ -552,26 +583,52 @@ def test_airlift_planning_and_cancellation_emit_one_final_update(
     # Build a planner with create_airlift_flight stubbed so no real Flight is
     # constructed, but the package publication path is exercised.
     pending = _make_pending(Player.BLUE, stub_arrange=False)
+    removed_packages: list[Any] = []
+    cast(Any, pending.game).ato_for = lambda _player: SimpleNamespace(
+        add_package=lambda _package: None,
+        remove_package=removed_packages.append,
+    )
 
     events = GameUpdateEvents()
-    # Stub the AirliftPlanner to avoid real flight construction while still
-    # exercising the accumulator-forwarding arrange_transport path.
-    cast(Any, pending).arrange_transport = lambda _t, _n, _e: None
+    forwarded: list[tuple[datetime, GameUpdateEvents]] = []
 
-    pending.arrange_transport(transfer, datetime.now(), events)
+    def create_package_for_airlift(
+        _planner: Any, now: datetime, planner_events: GameUpdateEvents
+    ) -> None:
+        forwarded.append((now, planner_events))
+
+    monkeypatch.setattr(
+        AirliftPlanner, "create_package_for_airlift", create_package_for_airlift
+    )
+    now = datetime.now()
+    pending.arrange_transport(transfer, now, events)
+
+    assert len(forwarded) == 1
+    forwarded_now, forwarded_events = forwarded[0]
+    assert forwarded_now == now
+    assert forwarded_events is events
 
     # cancel_transport for an airlift must also forward the accumulator.
     from game.transfers import Airlift
 
-    fake_flight = SimpleNamespace(
-        id="flight-1",
-        package=SimpleNamespace(flights=[], remove_flight=lambda _f: None),
-    )
+    removed: list[Any] = []
+    package = SimpleNamespace(flights=[])
+    fake_flight = SimpleNamespace(id="flight-1", package=package)
+
+    def remove_flight(flight: Any) -> None:
+        removed.append(flight)
+        package.flights.remove(flight)
+
+    package.flights = [fake_flight]
+    package.remove_flight = remove_flight
     airlift = Airlift(transfer, cast(Any, fake_flight), cast(Any, destination))
     transfer.transport = airlift
     cancel_events = GameUpdateEvents()
     pending.cancel_transport(airlift, transfer, cancel_events)
 
+    assert removed == [fake_flight]
+    assert removed_packages == [package]
+    assert cancel_events.deleted_flights == {"flight-1"}
     assert pubs == []
 
 

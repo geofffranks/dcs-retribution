@@ -42,6 +42,7 @@ const tgo = (overrides: Partial<TgoModel> = {}): TgoModel => ({
   ],
   unrendered_reserve: [],
   in_transit_units: [],
+  inbound_units: [],
   threat_ranges: [],
   detection_ranges: [],
   dead: false,
@@ -101,16 +102,81 @@ describe("TgoTooltip", () => {
           expected_inventory: [],
           unrendered_reserve: [],
           in_transit_units: [],
+          inbound_units: [],
         })}
       />,
     );
 
     expect(container.innerHTML).toContain(
-      "Motorpool reserve: None<br>Expected next turn: None<br>Unrendered reserve: None<br>In transit: None",
+      "Motorpool reserve: None<br>Expected next turn: None<br>Unrendered reserve: None<br>In transit: None<br>Inbound: None",
     );
     expect(container.innerHTML).not.toContain("Motorpool reserve:<br>None");
     expect(container.innerHTML).not.toContain("Unrendered reserve:<br>None");
     expect(container.innerHTML).not.toContain("In transit:<br>None");
+    expect(container.innerHTML).not.toContain("Inbound:<br>None");
+  });
+
+  it("omits detailed sections for a hidden enemy motorpool", () => {
+    const { container } = render(
+      <TgoTooltip
+        tgo={tgo({
+          blue: false,
+          expected_inventory: null,
+          unrendered_reserve: null,
+          in_transit_units: null,
+          inbound_units: null,
+        })}
+      />,
+    );
+
+    expect(container.innerHTML).toContain("Motorpool reserve:");
+    expect(container.textContent).not.toContain("Expected next turn:");
+    expect(container.textContent).not.toContain("Unrendered reserve:");
+    expect(container.textContent).not.toContain("In transit:");
+    expect(container.textContent).not.toContain("Inbound:");
+  });
+
+  it("renders inbound transfers in their own section", () => {
+    const { container } = render(
+      <TgoTooltip
+        tgo={tgo({
+          inbound_units: [
+            { unit_type: "M-1 Abrams", display_name: "M1 Abrams", count: 4 },
+          ],
+        })}
+      />,
+    );
+
+    expect(container.innerHTML).toContain("Inbound:<br>4 × M1 Abrams");
+  });
+
+  it("updates a mobile TGO marker when its streamed destination changes", async () => {
+    const firstDestination = { lat: 1, lng: 2 };
+    const secondDestination = { lat: 3, lng: 4 };
+    const initialTgo = tgo({
+      mobile: true,
+      position: { lat: 0, lng: 0 },
+      destination: firstDestination,
+    });
+    const { rerender } = renderWithProviders(<MobileTgo tgo={initialTgo} />);
+
+    expect(
+      mockMarker.mock.calls.some(
+        ([props]) => props?.position === firstDestination,
+      ),
+    ).toBe(true);
+
+    rerender(
+      <MobileTgo tgo={{ ...initialTgo, destination: secondDestination }} />,
+    );
+
+    await waitFor(() => {
+      expect(
+        mockMarker.mock.calls.some(
+          ([props]) => props?.position === secondDestination,
+        ),
+      ).toBe(true);
+    });
   });
 
   it("updates a mobile TGO marker when its streamed destination changes", async () => {

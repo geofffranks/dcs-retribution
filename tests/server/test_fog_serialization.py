@@ -136,11 +136,12 @@ def test_known_red_tgo_serializes_snapshot_not_live(
     assert js.units == ["SA-11"]
     assert js.task is None
     assert js.dict()["task"] is None
-    # Inventory is live operational data and is not part of the dated snapshot.
+    # Inventory is live operational data and is not part of the dated snapshot,
+    # so it is withheld (None) rather than serialized as empty.
     assert js.reserve_units == []
-    assert js.expected_inventory == []
-    assert js.unrendered_reserve == []
-    assert js.in_transit_units == []
+    assert js.expected_inventory is None
+    assert js.unrendered_reserve is None
+    assert js.in_transit_units is None
     # Rings are live capability data the snapshot does not carry.
     assert js.threat_ranges == []
     assert js.detection_ranges == []

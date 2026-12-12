@@ -373,6 +373,9 @@ class TransferModel(QAbstractListModel):
 
     TransferRole = Qt.ItemDataRole.UserRole
     inventory_changed = Signal()
+    #: Emitted with a human-readable reason when a submit or cancel was
+    #: rejected because the UI is not authorized to mutate the transfer.
+    authorization_failed = Signal(str)
 
     def __init__(self, game_model: GameModel) -> None:
         super().__init__()
@@ -414,6 +417,17 @@ class TransferModel(QAbstractListModel):
             transfer.player.is_red and self._compute_red_visible()
         )
 
+    def _emit_authorization_failure(self, transfer: TransferOrder, action: str) -> None:
+        """Announces a rejected submit/cancel so views can show the reason."""
+        if transfer.player.is_neutral:
+            reason = "neutral bases cannot be managed."
+        else:
+            reason = "enemy inventory management is disabled."
+        self.authorization_failed.emit(
+            f"Cannot {action} the transfer from {transfer.origin.name} to "
+            f"{transfer.destination.name}: {reason}"
+        )
+
     def _all_transfers(self) -> list[TransferOrder]:
         if self.game_model.game is None:
             return []
@@ -449,6 +463,31 @@ class TransferModel(QAbstractListModel):
         self.endResetModel()
         self.inventory_changed.emit()
 
+    @staticmethod
+    def _is_transfer_relevant_update(events: GameUpdateEvents) -> bool:
+        """Whether a simulation update batch may have changed pending transfers.
+
+        A plain simulation tick does not touch transfers, so it must not reset
+        the model or trigger ground inventory refreshes. Supply-route updates
+        cover transfer creation, cancellation and route changes; motorpool
+        updates cover inventory changes from transfers completing; simulation
+        completion is the final transfer-processing update before the turn
+        reloads the model via ``GameModel.set``.
+        """
+        return bool(
+            events.updated_supply_routes
+            or events.updated_tgos
+            or events.simulation_complete
+        )
+
+    def on_sim_update(self, events: GameUpdateEvents) -> None:
+        """Refresh pending transfers replaced during turn processing."""
+        if not self._is_transfer_relevant_update(events):
+            return
+        self.beginResetModel()
+        self.endResetModel()
+        self.inventory_changed.emit()
+
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> Any:
         if not index.isValid():
             return None
@@ -474,6 +513,7 @@ class TransferModel(QAbstractListModel):
     def new_transfer(self, transfer: TransferOrder, now: datetime) -> None:
         """Updates the game with the new unit transfer."""
         if not self._is_transfer_authorized(transfer):
+            self._emit_authorization_failure(transfer, "create")
             return
         transfers = self._transfers_for(self.owner_of(transfer))
         visible = transfer.player.is_blue or (
@@ -490,9 +530,28 @@ class TransferModel(QAbstractListModel):
         transfers.validate_transfer(transfer)
         if visible:
             self.beginInsertRows(QModelIndex(), insert_row, insert_row)
-        transfers.new_transfer(transfer, now)
+        events = GameUpdateEvents()
+        transfers.new_transfer(transfer, now, events)
         if visible:
             self.endInsertRows()
+        # The Qt model supplies its own event batch, so it owns the mid-turn
+        # motorpool refresh that PendingTransfers performs only on its
+        # standalone path. Without it the published payload carries stale
+        # motorpool buckets. Both ends refresh: the destination's inbound
+        # units change even though its reserve does not. The replan is
+        # targeted by Game.refresh_motorpools, which only rebuilds the
+        # opposing ATO when it actually targets one of these motorpools.
+        replanned = self.game_model.game.refresh_motorpools(
+            transfer.origin,
+            transfer.destination,
+            events=events,
+            replan_opposing_coalition=True,
+        )
+        if replanned:
+            # The replan cleared and rebuilt red.ato.packages in place, which
+            # AtoModel reads live without a change notification.
+            self.game_model.red_ato_model.replace_from_game(player=False)
+        EventStream.put_nowait(events)
         self.inventory_changed.emit()
 
     def cancel_transfer_at_index(self, index: QModelIndex) -> None:
@@ -502,12 +561,31 @@ class TransferModel(QAbstractListModel):
     def cancel_transfer(self, transfer: TransferOrder) -> None:
         """Cancels the planned unit transfer at the given index."""
         if not self._is_transfer_authorized(transfer):
+            self._emit_authorization_failure(transfer, "cancel")
             return
         transfers = self._transfers_for(self.owner_of(transfer))
-        index = self._all_transfers().index(transfer)
+        visible_transfers = self._all_transfers()
+        if transfer not in visible_transfers:
+            self._emit_authorization_failure(transfer, "cancel")
+            return
+        index = visible_transfers.index(transfer)
         self.beginRemoveRows(QModelIndex(), index, index)
-        transfers.cancel_transfer(transfer)
+        events = GameUpdateEvents()
+        transfers.cancel_transfer(transfer, events)
         self.endRemoveRows()
+        # Same ownership of the mid-turn refresh as new_transfer: the Qt model
+        # publishes its own batch, so it refreshes motorpools before publishing.
+        replanned = self.game_model.game.refresh_motorpools(
+            transfer.origin,
+            transfer.destination,
+            events=events,
+            replan_opposing_coalition=True,
+        )
+        if replanned:
+            # The replan cleared and rebuilt red.ato.packages in place, which
+            # AtoModel reads live without a change notification.
+            self.game_model.red_ato_model.replace_from_game(player=False)
+        EventStream.put_nowait(events)
         self.inventory_changed.emit()
 
     def transfer_at_index(self, index: QModelIndex) -> TransferOrder:

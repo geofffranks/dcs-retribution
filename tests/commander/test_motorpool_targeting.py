@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any, TYPE_CHECKING, cast
 from unittest.mock import MagicMock
 
+import pytest
 from dcs.mapping import Point
 from dcs.terrain import Terrain
 from dcs.vehicles import Armor
@@ -91,6 +92,23 @@ def test_motorpool_targets_yields_enemy_motorpool_with_reserve() -> None:
     game = _game([enemy_cp, _friendly_cp()])
     targets = list(ObjectiveFinder(cast("Game", game), Player.BLUE).motorpool_targets())
     assert targets == [enemy_tgo]
+
+
+def test_motorpool_targets_excludes_hidden_enemy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target, cp = _motorpool_cp({_gut(): 4}, friendly=False)
+    game = cast("Game", _game([cp, _friendly_cp()]))
+    game.settings.campaign_fog_of_war = True
+    known = MagicMock(return_value=False)
+    monkeypatch.setattr(
+        "game.commander.objectivefinder.fog.mission_target_known", known
+    )
+    finder = ObjectiveFinder(game, Player.BLUE)
+    assert finder.motorpool_targets() == {}
+    known.assert_called_once_with(game, target)
+    known.return_value = True
+    assert finder.motorpool_targets() == {target: 4}
 
 
 def test_motorpool_targets_excludes_friendly_motorpools() -> None:
@@ -240,14 +258,52 @@ def test_motorpool_targeting_matches_shared_projection_across_tgos() -> None:
         GroupTask.MOTORPOOL,
     )
     secondary.distance_to = MagicMock(return_value=100.0)  # type: ignore[method-assign]
-    cast(Any, cp).ground_objects = [primary, secondary]
+    cp.__dict__["ground_objects"] = [primary, secondary]
     game = _game([cp, _friendly_cp()], cap=10)
-    cast(Any, cp.coalition).game = game
+    cp.coalition.game = cast("Game", game)
 
     targets = list(ObjectiveFinder(cast("Game", game), Player.BLUE).motorpool_targets())
 
     assert targets == [primary]
     assert PlanMotorpoolAttack(secondary)._rendered_unit_count() == 0
+
+
+def test_motorpool_targeting_projects_once_per_control_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gut = _gut()
+    primary, cp = _motorpool_cp({gut: 1}, friendly=False)
+    secondary = MotorpoolGroundObject(
+        "CP Motorpool 1",
+        PresetLocation(
+            "secondary",
+            Point(100.0, 0.0, MagicMock(spec=Terrain)),
+            Heading.from_degrees(0.0),
+        ),
+        cp,
+        GroupTask.MOTORPOOL,
+    )
+    secondary.distance_to = MagicMock(return_value=100.0)  # type: ignore[method-assign]
+    cp.__dict__["ground_objects"] = [primary, secondary]
+    game = _game([cp, _friendly_cp()], cap=10)
+
+    import game.missiongenerator.motorpoolpopulator as populator
+
+    calls: list[list[MotorpoolGroundObject]] = []
+
+    def project_once(
+        motorpools: list[MotorpoolGroundObject], cap: int
+    ) -> dict[object, int]:
+        calls.append(motorpools)
+        return {motorpool.id: 1 for motorpool in motorpools}
+
+    monkeypatch.setattr(populator, "projected_motorpool_counts", project_once)
+    cp.coalition.game = cast("Game", game)
+
+    assert list(
+        ObjectiveFinder(cast("Game", game), Player.BLUE).motorpool_targets()
+    ) == [primary, secondary]
+    assert calls == [[primary, secondary]]
 
 
 # --- PlanMotorpoolAttack ------------------------------------------------------
@@ -304,37 +360,41 @@ def test_motorpool_attack_sizes_from_shared_cp_allocation() -> None:
 def test_motorpool_attack_effect_removes_target() -> None:
     tgo = _motorpool_target(4)
     other = _motorpool_target(4)
-    state = SimpleNamespace(motorpool_targets=[tgo, other])
+    state = SimpleNamespace(motorpool_targets={tgo: 4, other: 4})
     task = PlanMotorpoolAttack(tgo)
     task.package = None  # super().apply_effects is a no-op with no package
     task.apply_effects(state)  # type: ignore[arg-type]
-    assert state.motorpool_targets == [other]
+    assert state.motorpool_targets == {other: 4}
+
+
+def test_motorpool_attack_precondition_fails_when_not_listed() -> None:
+    tgo = _motorpool_target(4)
+    state = SimpleNamespace(motorpool_targets={})
+    task = PlanMotorpoolAttack(tgo)
+    # Target absent: short-circuits before the heavy fulfillment path.
+    assert task.preconditions_met(state) is False  # type: ignore[arg-type]
 
 
 def test_motorpool_attack_precondition_accepts_projected_empty_groups(
     monkeypatch: Any,
 ) -> None:
-    gut = _gut()
-    tgo, cp = _motorpool_cp({gut: 4}, friendly=False)
-    cp.coalition.game.settings.motorpool_enabled = True
-    cp.coalition.game.settings.motorpool_spawn_cap = 10
+    tgo = _motorpool_target(4)
+    tgo.groups = []
     state = SimpleNamespace(
-        motorpool_targets=[tgo],
+        motorpool_targets={tgo: 4},
         context=SimpleNamespace(
-            coalition=SimpleNamespace(player=SimpleNamespace(is_blue=False)),
-            settings=SimpleNamespace(),
+            coalition=SimpleNamespace(player=Player.RED), settings=SimpleNamespace()
         ),
     )
     task = PlanMotorpoolAttack(tgo)
     monkeypatch.setattr(task, "target_area_preconditions_met", lambda _state: True)
     monkeypatch.setattr(task, "fulfill_mission", lambda _state: True)
-
     assert task.preconditions_met(state) is True  # type: ignore[arg-type]
 
 
 def test_motorpool_attack_precondition_fails_when_rendered_groups_are_empty() -> None:
     tgo = _motorpool_target(0)
-    state = SimpleNamespace(motorpool_targets=[tgo])
+    state = SimpleNamespace(motorpool_targets={tgo: 0})
     task = PlanMotorpoolAttack(tgo)
     assert task.preconditions_met(state) is False  # type: ignore[arg-type]
 
@@ -347,15 +407,10 @@ def test_attack_battle_positions_prioritizes_motorpools_before_control_points() 
     control_point = MagicMock(is_fleet=False)
     state = SimpleNamespace(
         enemy_battle_positions={},
-        motorpool_targets=[tgo],
+        motorpool_targets={tgo: 4},
         control_point_priority_queue=[control_point],
     )
-
     methods = list(AttackBattlePositions().each_valid_method(state))  # type: ignore[arg-type]
-
-    first_task = cast(PlanMotorpoolAttack, methods[0][0])
-    second_task = cast(PlanArmedRecon, methods[1][0])
-    assert isinstance(first_task, PlanMotorpoolAttack)
-    assert first_task.target is tgo
-    assert isinstance(second_task, PlanArmedRecon)
-    assert second_task.target is control_point
+    first, second = methods[0][0], methods[1][0]
+    assert isinstance(first, PlanMotorpoolAttack) and first.target is tgo
+    assert isinstance(second, PlanArmedRecon) and second.target is control_point
