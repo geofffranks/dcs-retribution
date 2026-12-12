@@ -2,6 +2,7 @@
 
 ## Bugfixes
 * **[Missions]** Fixed mission generation failing with `'Point' object has no attribute 'alt'` when Taking Off with a player Recon or KICAS flight in the package.
+* **[Missions]** Recon/KICAS contact-reporting menus are no longer rebuilt (removed and re-added) every poll tick, so F10 > Overlord Intel entries stay selectable while no new contacts are found.
 
 ## Features/Improvements
 * **[Mission Generator]** Motorpool target missions now match their mission-type counterparts: STRIKE keeps one player target waypoint per parked vehicle with one AI bombing task per vehicle at ingress; BAI gets a single player target-area waypoint with one AI engage task per unit-type group at ingress; armed recon gets a single player target waypoint with a garage-centered engagement zone sized to a full 5x5 parked grid plus 20 m, independent of the configured engagement range.
@@ -21,6 +22,8 @@
 * **[Modding]** Added support for the F-15EX V3 mod (v3.0): F-15EX, F-15EX (CFTs) and F-15IA, with air-to-air loadouts, behind a New Game mods checkbox.
 * **[Development]** Run Python, Lua, React, and integration tests with one command on Windows and Linux.
 * **[Development]** The unified Lua stage runs every repository Lua unit test under Lua 5.1, and client type-only assertions stay in the TypeScript typecheck.
+* **[Missions]** Recon and KICAS flights now receive an Overlord check-in prompt when departing their JOIN point, a persistent F10 > Overlord Intel menu with a single shared check-in command per flight, and an acknowledgement to every occupied player. The shared Overlord frequency is assigned a radio preset channel ahead of nice-to-have presets (customized squadron presets and radios without preset support keep manual tuning), and generated metadata carries each reporting flight's JOIN position.
+* **[Missions]** Enemy sites that the campaign fog of war has not revealed no longer leak onto cockpit MFD threat displays (F/A-18 SA page, F-16 HSD, AH-64 TSD): their groups are generated hidden-on-MFD. Known sites keep their rings; live RWR warnings and F10 fog rules are unchanged.
 * **[Missions]** Recon and KICAS search routes now hold, join the package, enter the search box at the corner closest to the inbound route, fly the four corners clockwise with compass-labeled waypoints (Search Box NW/NE/SE/SW), and recover through the normal split, refuel and landing sequence. Escort, SEAD, SEAD Sweep and SEAD Escort flights can be added to KICAS packages (Escort and SEAD Sweep to Recon packages), and KICAS/Recon flights now default to the aircraft's Retribution CAS/SEAD payload when available.
 * **[Missions]** Add player-required Recon and KICAS search missions, explicit intelligence reporting, optional persistent campaign fog, and KICAS wingman clearance and civilian-collateral consequences.
 * **[Campaigns]** A campaign air-defense group named with the prefix `FIXED` (e.g. `FIXED SA-2 Damascus`) generates exactly as drawn: every unit at its own position and heading, instead of a stock layout at the group's first unit. Support units the owning faction cannot field are left out, and a faction with a different SAM puts its own radars and launchers on the drawn spots.
