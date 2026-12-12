@@ -9,6 +9,7 @@ from game.utils import Distance, nautical_miles
 from .missiontarget import MissionTarget
 
 if TYPE_CHECKING:
+    from game.ato.package import Package
     from game.coalition import Coalition
     from game.theater import ConflictTheater, FrontLine, Player
 
@@ -32,6 +33,41 @@ SEARCH_AREA_SIZES: dict[FlightType, Distance] = {
     FlightType.RECON: RECON_SEARCH_AREA_SIZE,
     FlightType.KICAS: KICAS_SEARCH_AREA_SIZE,
 }
+
+#: Support roles a player may add to a package whose primary flight uses the
+#: search-area role. The matching role itself is always offered by the
+#: objective's mission_types; these are the extra escort and suppression
+#: flights allowed when adding flights to an existing package. The first
+#: flight of a package must still be the matching area role.
+SUPPORT_ROLES: dict[FlightType, tuple[FlightType, ...]] = {
+    FlightType.RECON: (FlightType.ESCORT, FlightType.SEAD_SWEEP),
+    FlightType.KICAS: (
+        FlightType.ESCORT,
+        FlightType.SEAD,
+        FlightType.SEAD_SWEEP,
+        FlightType.SEAD_ESCORT,
+    ),
+}
+
+
+def support_flight_types(role: FlightType) -> tuple[FlightType, ...]:
+    """Support roles that may be added to a package for the given area role."""
+    return SUPPORT_ROLES.get(role, ())
+
+
+def package_support_types(package: Package) -> tuple[FlightType, ...]:
+    """Support roles offered when adding flights to an existing package.
+
+    Offered only while the package still contains a flight matching the
+    area's role: only the matching area role can start the package, and
+    support roles are not offered once the primary flight is gone.
+    """
+    target = package.target
+    if not isinstance(target, SearchArea):
+        return ()
+    if not any(flight.flight_type == target.role for flight in package.flights):
+        return ()
+    return support_flight_types(target.role)
 
 
 def center_representable_on_terrain(theater: ConflictTheater, center: Point) -> bool:
@@ -114,16 +150,16 @@ class SearchArea(MissionTarget):
     def corners(self) -> list[Point]:
         """The corners of the rectangle in clockwise order from the northeast.
 
-        The rectangle is north-aligned: its width runs east-west and its
-        length runs north-south.
+        Point x runs north-south and y runs east-west, so clockwise order from
+        the northeast is NE, SE, SW, NW.
         """
         half_width = self.width.meters / 2
         half_length = self.length.meters / 2
         return [
             self.position + Vector2(half_width, half_length),
-            self.position + Vector2(half_width, -half_length),
-            self.position + Vector2(-half_width, -half_length),
             self.position + Vector2(-half_width, half_length),
+            self.position + Vector2(-half_width, -half_length),
+            self.position + Vector2(half_width, -half_length),
         ]
 
     def is_friendly(self, to_player: Player) -> bool:

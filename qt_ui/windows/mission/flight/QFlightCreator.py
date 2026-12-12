@@ -19,11 +19,16 @@ from game import Game
 from game.ato.flight import Flight
 from game.ato.flightroster import FlightRoster
 from game.ato.flightmember import apply_default_player_laser_code
+from game.ato.flighttype import FlightType
 from game.ato.loadouts import Loadout
 from game.ato.package import Package
 from game.ato.starttype import StartType
 from game.squadrons.squadron import Squadron
-from game.theater import ControlPoint, OffMapSpawn
+from game.theater import (
+    ControlPoint,
+    OffMapSpawn,
+    package_support_types,
+)
 from qt_ui.uiconstants import EVENT_ICONS
 from qt_ui.widgets.QFlightSizeSpinner import QFlightSizeSpinner
 from qt_ui.widgets.QLabeledWidget import QLabeledWidget
@@ -55,8 +60,16 @@ class QFlightCreator(QDialog):
 
         layout = QVBoxLayout()
 
+        # Only the matching area role can start a package against a search
+        # area, and support flights are offered only while that primary
+        # flight remains in the package.
+        extra_types: tuple[FlightType, ...] = package_support_types(self.package)
         self.task_selector = QFlightTypeComboBox(
-            self.game.theater, package.target, self.game.settings, is_ownfor
+            self.game.theater,
+            package.target,
+            self.game.settings,
+            is_ownfor,
+            extra_types=extra_types,
         )
         self.task_selector.setCurrentIndex(0)
         self.task_selector.currentIndexChanged.connect(self.on_task_changed)

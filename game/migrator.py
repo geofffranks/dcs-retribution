@@ -11,6 +11,7 @@ from dcs.terrain import Airport, Terrain
 
 from game.ato import FlightType
 from game.ato.flightplans.formation import FormationLayout
+from game.ato.flightplans.searcharea import SearchAreaLayout
 from game.ato.flightplans.waypointbuilder import WaypointBuilder
 from game.ato.packagewaypoints import PackageWaypoints
 from game.ato.starttype import StartType
@@ -155,6 +156,25 @@ class Migrator:
         try_set_attr(layout, "custom_waypoints", [])
         if f.flight_type == FlightType.CAS:
             try_set_attr(layout, "ingress", None)
+        if isinstance(layout, SearchAreaLayout):
+            # Search-area plans gained hold, join, split and refuel waypoints.
+            # Backfill them before the generic FormationLayout branch reads
+            # join, which legacy layouts do not have at all.
+            if f.package.waypoints is not None:
+                builder = WaypointBuilder(f, [])
+                try_set_attr(layout, "join", builder.join(f.package.waypoints.join))
+                try_set_attr(layout, "split", builder.split(f.package.waypoints.split))
+                refuel = None
+                if not f.is_helo and f.coalition.air_wing.can_auto_plan(
+                    FlightType.REFUELING
+                ):
+                    refuel = builder.refuel(f.package.waypoints.refuel)
+                try_set_attr(layout, "refuel", refuel)
+            else:
+                try_set_attr(layout, "join", None)
+                try_set_attr(layout, "split", None)
+                try_set_attr(layout, "refuel", None)
+            try_set_attr(layout, "hold", None)
         if isinstance(layout, FormationLayout):
             if not layout.join and f.package.waypoints:
                 builder = WaypointBuilder(f, [])
