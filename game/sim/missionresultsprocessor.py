@@ -11,6 +11,7 @@ from game.debriefing import (
     Debriefing,
     ReportedSiteReport,
     ReportedUnitObservation,
+    TargetedSortie,
 )
 from game.ground_forces.combat_stance import CombatStance
 from game.missiongenerator.interceptattrition import (
@@ -400,32 +401,37 @@ class MissionResultsProcessor:
             if known is None:
                 # Execution evidence refreshes existing intelligence only.
                 continue
-            units = self._recon_units(sortie.units, known)
-            if not units:
-                # No end-state telemetry in the payload: the refresh only
-                # moves the freshness stamp by restating the snapshot the
-                # player already holds.
-                units = tuple(
-                    UnitObservation(
-                        unit_id=prior.unit_id,
-                        unit_type=prior.unit_type,
-                        alive=prior.alive,
-                        health_fraction=prior.health_fraction,
-                    )
-                    for prior in known.units
+            confirmed_destroyed = self._confirmed_site_destruction(
+                sortie, debriefing.unit_map
+            )
+            if known.discovered_turn == turn and not confirmed_destroyed:
+                # A site first discovered this turn keeps the reported roster,
+                # including on replay. Previously known sites can be refreshed
+                # by sorties; complete destruction evidence remains valid.
+                continue
+            observed_units = sortie.units
+            if known.discovered_turn == turn:
+                reported_unit_ids = {unit.unit_id for unit in known.units}
+                observed_units = tuple(
+                    unit for unit in sortie.units if unit.unit_id in reported_unit_ids
                 )
+            units = self._recon_units(observed_units, known)
             position = (
                 sortie.position if sortie.position is not None else known.position
             )
             intel.refresh_known_site(
                 sortie.site_id,
-                SiteObservation(position=position, units=units),
+                SiteObservation(
+                    position=position,
+                    units=units,
+                    confirmed_destroyed=confirmed_destroyed,
+                ),
                 turn,
             )
 
     @staticmethod
     def _confirmed_site_destruction(
-        report: ReportedSiteReport, unit_map: UnitMap
+        report: ReportedSiteReport | TargetedSortie, unit_map: UnitMap
     ) -> bool:
         """Require definite dead telemetry for every unit assigned to the site."""
         site_id = report.site_id
@@ -447,10 +453,10 @@ class MissionResultsProcessor:
     ) -> tuple[UnitObservation, ...]:
         """Convert resolved debrief units into intelligence observations.
 
-        Units with unknown alive state are omitted: the intelligence model can
-        only represent definite observations, and guessing alive or dead would
-        fabricate knowledge. Types the runtime could not identify keep the
-        previously reported type for that unit when one exists.
+        Units with unknown alive state remain explicit unknown observations;
+        the intelligence model will preserve any prior definite liveness
+        evidence instead of guessing alive or dead. Types the runtime could not
+        identify keep the previously reported type for that unit when one exists.
         """
         prior_types = (
             {prior.unit_id: prior.unit_type for prior in known.units}
@@ -459,8 +465,6 @@ class MissionResultsProcessor:
         )
         observations = []
         for unit in units:
-            if unit.alive is None:
-                continue
             unit_type = unit.unit_type
             if unit_type == UNKNOWN_UNIT_TYPE:
                 unit_type = prior_types.get(unit.unit_id, unit_type)
