@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import List, Optional, TYPE_CHECKING, Any
 
 from game.settings import Settings
-from game.utils import escape_string_for_lua
+from game.utils import lua_string_literal
 
 if TYPE_CHECKING:
     from game.missiongenerator.luagenerator import LuaGenerator
@@ -24,7 +24,7 @@ def _lua_literal(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
-    return f'"{escape_string_for_lua(str(value))}"'
+    return lua_string_literal(str(value))
 
 
 class LuaPluginWorkOrder:
