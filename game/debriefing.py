@@ -241,7 +241,7 @@ class StateData:
     #: Rescues of pilots who ejected this same mission, mapping the downed pilot
     #: UUID to the aircraft unit name the person ejected from. Absent for
     #: preplaced survivors and for older state files.
-    rescued_ejectees: Dict[str, str]
+    rescued_ejectees: Dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, data: Dict[str, Any], unit_map: UnitMap) -> StateData:
