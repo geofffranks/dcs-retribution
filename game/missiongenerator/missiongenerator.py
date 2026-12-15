@@ -156,7 +156,11 @@ class MissionGenerator:
         VisualsGenerator(self.mission, self.game).generate()
         self.generate_atis()
         LuaGenerator(
-            self.game, self.mission, self.mission_data, self.unit_map
+            self.game,
+            self.mission,
+            self.mission_data,
+            self.unit_map,
+            self.radio_registry,
         ).generate()
         DrawingsGenerator(self.mission, self.game).generate()
 

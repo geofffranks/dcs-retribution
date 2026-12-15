@@ -10,6 +10,7 @@ from game import Game
 from game.missiongenerator.luagenerator import LuaGenerator
 from game.missiongenerator.missiondata import MissionData
 from game.plugins import LuaPluginManager
+from game.radio.radios import RadioRegistry
 from game.unitmap import UnitMap
 
 
@@ -39,7 +40,7 @@ def test_water_relocate_injected_as_doscriptfile() -> None:
     # inject_plugins only touches self.mission and self.plugin_scripts, so the
     # game and mission_data arguments are unused here.
     generator = LuaGenerator(
-        cast(Game, None), mission, cast(MissionData, None), UnitMap()
+        cast(Game, None), mission, cast(MissionData, None), UnitMap(), RadioRegistry()
     )
 
     generator.inject_plugins()

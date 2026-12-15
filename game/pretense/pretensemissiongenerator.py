@@ -136,7 +136,11 @@ class PretenseMissionGenerator(MissionGenerator):
         ForcedOptionsGenerator(self.mission, self.game).generate()
         VisualsGenerator(self.mission, self.game).generate()
         PretenseLuaGenerator(
-            self.game, self.mission, self.mission_data, self.unit_map
+            self.game,
+            self.mission,
+            self.mission_data,
+            self.unit_map,
+            self.radio_registry,
         ).generate()
 
         self.setup_combined_arms()

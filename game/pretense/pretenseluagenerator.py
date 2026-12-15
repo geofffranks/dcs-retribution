@@ -39,6 +39,8 @@ if TYPE_CHECKING:
     from game import Game
     from game.unitmap import UnitMap
 
+from game.radio.radios import RadioRegistry
+
 PRETENSE_RED_SIDE = 1
 PRETENSE_BLUE_SIDE = 2
 PRETENSE_NUMBER_OF_ZONES_TO_CONNECT_CARRIERS_TO = 2
@@ -64,12 +66,14 @@ class PretenseLuaGenerator(LuaGenerator):
         mission: Mission,
         mission_data: MissionData,
         unit_map: UnitMap,
+        radio_registry: RadioRegistry,
     ) -> None:
         super().__init__(
             game,
             mission,
             mission_data,
             unit_map,
+            radio_registry,
         )
 
         self.game = game
