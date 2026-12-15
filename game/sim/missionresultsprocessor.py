@@ -52,7 +52,6 @@ class MissionResultsProcessor:
             with logged_duration("commit_csar_results"):
                 delivered = self.commit_csar_results(debriefing)
             with logged_duration("commit_air_losses"):
-            with logged_duration("commit_air_losses"):
                 self.commit_air_losses(debriefing, delivered)
             with logged_duration("commit_intercept_losses"):
                 self.commit_intercept_losses(debriefing)
