@@ -19,6 +19,7 @@ from game.missiongenerator.interceptattrition import (
     reconcile_intercept_losses,
 )
 from game.profiling import logged_duration
+from game.squadrons import Pilot
 from game.squadrons.csarservice import CsarService
 from game.squadrons.downedpilot import DownedPilot
 from game.squadrons.squadron import Squadron
@@ -30,6 +31,8 @@ from ..ato.airtaaskingorder import AirTaskingOrder
 from ..intel import SiteIntel, SiteObservation, UnitObservation
 
 if TYPE_CHECKING:
+    from game.ato.flight import Flight
+
     from ..game import Game
 
 
@@ -95,6 +98,7 @@ class MissionResultsProcessor:
         debrief disagree with the in-progress screen, which is rendered before
         this runs and so can never see a fallback rescue.
         """
+        self._resolve_delivered_same_turn_ejectees(debriefing)
         csar = CsarService(self.game)
         rescued: set[DownedPilot] = set()
 
@@ -147,6 +151,42 @@ class MissionResultsProcessor:
             # and the debriefing windows read this to report the recovery.
             debriefing.record_rescue(downed)
             csar.rescue(downed)
+
+    def _resolve_delivered_same_turn_ejectees(self, debriefing: Debriefing) -> None:
+        """Sends same-turn ejectees whom the mission delivered home to recovery.
+
+        Ops.CSAR can rescue people who ejected mid-mission: OpsCSAR.lua exports
+        ``csar_rescued_details`` naming the aircraft each delivered survivor came
+        from. Without this, the loss processor would also run for that aircraft
+        and place the pilot on the map as a brand-new downed pilot -- asking the
+        player to rescue someone they already brought home.
+
+        Runs before the loss handler: by the time it sees the loss, the pilot is
+        already in recovery and must not be downed again. The aircraft itself is
+        still lost either way.
+        """
+        csar = CsarService(self.game)
+        resolved: list[tuple[Pilot, Flight]] = []
+        for _uuid_str, ejectee_unit in debriefing.state_data.rescued_ejectees.items():
+            entry = debriefing.unit_map.flight(ejectee_unit)
+            if entry is None or entry.pilot is None:
+                logging.warning(
+                    "Mission reported delivering a survivor from %s, which is "
+                    "not a crewed flight in this mission; not resolving their "
+                    "fate.",
+                    ejectee_unit,
+                )
+                continue
+            resolved.append((entry.pilot, entry.flight))
+        for pilot, flight in resolved:
+            # was_player, so a delivered player gets the player recovery time.
+            turns = csar._recovery_turns(pilot.player)
+            logging.info(
+                "%s was delivered home by CSAR this mission; sending them to "
+                "recovery instead of downing them.",
+                pilot.name,
+            )
+            pilot.begin_recovery(turns)
 
     def commit_air_losses(self, debriefing: Debriefing) -> None:
         csar = CsarService(self.game)

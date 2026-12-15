@@ -238,6 +238,11 @@ class StateData:
     recon_reporting: Dict[str, Any] = field(default_factory=dict)
     collateral: tuple[CollateralResult, ...] = ()
 
+    #: Rescues of pilots who ejected this same mission, mapping the downed pilot
+    #: UUID to the aircraft unit name the person ejected from. Absent for
+    #: preplaced survivors and for older state files.
+    rescued_ejectees: Dict[str, str]
+
     @classmethod
     def from_json(cls, data: Dict[str, Any], unit_map: UnitMap) -> StateData:
         def clean_unit_list(unit_list: List[Any]) -> List[str]:
@@ -285,6 +290,16 @@ class StateData:
             except (KeyError, TypeError, ValueError):
                 logging.warning("Ignoring malformed ejection event: %s", event)
 
+        rescued_ejectees: Dict[str, str] = {}
+        for detail in data.get("csar_rescued_details", []):
+            try:
+                uuid = str(detail["uuid"])
+                ejectee = str(detail["ejectee"])
+            except (KeyError, TypeError, ValueError):
+                logging.warning("Ignoring malformed rescue detail: %s", detail)
+                continue
+            rescued_ejectees[uuid] = ejectee
+
         return cls(
             mission_ended=data.get("mission_ended", False),
             killed_aircraft=killed_aircraft,
@@ -300,6 +315,7 @@ class StateData:
                 if isinstance(data.get("recon_reporting"), dict)
                 else None
             ),
+            rescued_ejectees=rescued_ejectees,
         )
 
 
