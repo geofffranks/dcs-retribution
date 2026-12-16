@@ -28,6 +28,7 @@ PLUGINS_DIR = REPO_ROOT / "resources" / "plugins"
 LUA_TESTS: dict[str, dict[str, str]] = {
     "tests/missiongenerator/airboss_awacs_deferred_start_test.lua": {},
     "tests/missiongenerator/ctld_aircraft_menus_test.lua": {},
+    "tests/missiongenerator/dcs_retribution_ejection_test.lua": {},
     "tests/missiongenerator/dcs_retribution_events_test.lua": {},
     "tests/missiongenerator/intercept_timer_test.lua": {},
     "tests/missiongenerator/land_relocate_test.lua": {},
@@ -36,6 +37,11 @@ LUA_TESTS: dict[str, dict[str, str]] = {
         # source instead of executing the full mission initialization.
         "MOOSE_SOURCE": "resources/plugins/base/Moose.lua",
     },
+    "tests/missiongenerator/moose_csar_menu_test.lua": {},
+    "tests/missiongenerator/opscsar_abandoned_client_test.lua": {},
+    "tests/missiongenerator/opscsar_dynamic_survivor_test.lua": {},
+    "tests/missiongenerator/opscsar_multiclient_test.lua": {},
+    "tests/missiongenerator/opscsar_pilot_identity_test.lua": {},
     "tests/missiongenerator/opscsar_rescue_evidence_test.lua": {},
     "tests/missiongenerator/qra_filter_test.lua": {},
     "tests/missiongenerator/retribution_utils_test.lua": {},

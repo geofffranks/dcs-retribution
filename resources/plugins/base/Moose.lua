@@ -78949,18 +78949,31 @@ function CSAR:_InitSARForPilot(_downedGroup,_GroupName,_freq,_nomessage,_playern
 self:T(self.lid.." _InitSARForPilot")
 local _leader=_downedGroup:GetUnit(1)
 local _groupName=_GroupName
+-- Display-only: announce the survivor by their readable identity when the
+-- tracking entry carries one, instead of the DCS group or unit name (which
+-- names the package target or carries an id fragment). Everything below
+-- still keys tracking on _groupName; only the radio text is replaced.
+local _displayName=_groupName
+if _downedGroup~=nil then
+for _,_pilot in pairs(self.downedPilots)do
+if _pilot.group==_downedGroup and _pilot.desc~=nil and _pilot.desc~=""then
+_displayName=_pilot.desc
+break
+end
+end
+end
 local _freqk=_freq/1000
 local _coordinatesText=self:_GetPositionOfWounded(_downedGroup)
 local _leadername=_leader:GetName()
 if not _nomessage then
 if _freq~=0 then
-local _text=string.format("%s requests SAR at %s, beacon at %.2f KHz",_groupName,_coordinatesText,_freqk)
+local _text=string.format("%s requests SAR at %s, beacon at %.2f KHz",_displayName,_coordinatesText,_freqk)
 if self.coordtype~=2 then
 self:_DisplayToAllSAR(_text,self.coalition,self.messageTime)
 else
 self:_DisplayToAllSAR(_text,self.coalition,self.messageTime,false,true)
 local coordtext=UTILS.MGRSStringToSRSFriendly(_coordinatesText,true)
-local _text=string.format("%s requests SAR at %s, beacon at %.2f kilo hertz",_groupName,coordtext,_freqk)
+local _text=string.format("%s requests SAR at %s, beacon at %.2f kilo hertz",_displayName,coordtext,_freqk)
 self:_DisplayToAllSAR(_text,self.coalition,self.messageTime,true,false)
 end
 else
@@ -79653,8 +79666,12 @@ local allheligroupset=self.allheligroupset
 local _allHeliGroups=allheligroupset:GetSetObjects()
 local _UnitList={}
 for _key,_group in pairs(_allHeliGroups)do
-local _unit=_group:GetFirstUnitAlive()
-if _unit then
+-- Every crewed unit of the group, not just the first one: a two-player
+-- Retribution flight is one DCS group, and scanning only the first unit
+-- made the F10 menu and the boarding proximity loop both act on whichever
+-- aircraft happened to be unit #1 while the other player's helicopter was
+-- ignored entirely.
+for _,_unit in pairs(_group:GetUnits()or{})do
 if _unit:IsAlive()and _unit:IsPlayer()then
 local unitName=_unit:GetName()
 _UnitList[unitName]=unitName
@@ -79662,26 +79679,53 @@ end
 end
 end
 self.csarUnits=_UnitList
+local _unitsByGroup={}
 for _,_unitName in pairs(self.csarUnits)do
 local _unit=self:_GetSARHeli(_unitName)
 if _unit then
 local _group=_unit:GetGroup()
 if _group then
 local groupname=_group:GetName()
-if self.addedTo[groupname]==nil then
-self.addedTo[groupname]=true
+_unitsByGroup[groupname]=_unitsByGroup[groupname]or{}
+table.insert(_unitsByGroup[groupname],_unitName)
+end
+end
+end
+for groupname,unitNames in pairs(_unitsByGroup)do
+-- The menu belongs to the whole DCS group, but clients can join or re-slot
+-- into a previously uncrewed aircraft at any time, so gate the bookkeeping
+-- per unit, not per group: a later joiner still gets its own labelled
+-- commands added to the shared menu instead of being skipped because the
+-- group had already been served for the first joiner.
+self.addedTo[groupname]=self.addedTo[groupname]or{}
+local _newUnits={}
+for _,_unitName in ipairs(unitNames)do
+if self.addedTo[groupname][_unitName]==nil then
+table.insert(_newUnits,_unitName)
+self.addedTo[groupname][_unitName]=true
+end
+end
+if #_newUnits>0 then
+local _group=GROUP:FindByName(groupname)
 local menuname=self.topmenuname or"CSAR"
 local _rootPath=MENU_GROUP:New(_group,menuname)
-local _rootMenu1=MENU_GROUP_COMMAND:New(_group,"List Active CSAR",_rootPath,self._DisplayActiveSAR,self,_unitName)
-local _rootMenu2=MENU_GROUP_COMMAND:New(_group,"Check Onboard",_rootPath,self._CheckOnboard,self,_unitName)
-local _rootMenu3=MENU_GROUP_COMMAND:New(_group,"Request Signal Flare",_rootPath,self._SignalFlare,self,_unitName)
-local _rootMenu4=MENU_GROUP_COMMAND:New(_group,"Request Smoke",_rootPath,self._Reqsmoke,self,_unitName)
+-- Every command must name the aircraft it acts on and be bound to that
+-- aircraft's unit. Unlabelled commands all drove the first aircraft,
+-- whatever their crew thought they had clicked.
+local _lastCommand
+for _,_unitName in ipairs(_newUnits)do
+local _label=self:_GetCustomCallSign(_unitName)
+local _rootMenu1=MENU_GROUP_COMMAND:New(_group,"List Active CSAR (".._label..")",_rootPath,self._DisplayActiveSAR,self,_unitName)
+local _rootMenu2=MENU_GROUP_COMMAND:New(_group,"Check Onboard (".._label..")",_rootPath,self._CheckOnboard,self,_unitName)
+local _rootMenu3=MENU_GROUP_COMMAND:New(_group,"Request Signal Flare (".._label..")",_rootPath,self._SignalFlare,self,_unitName)
+local _rootMenu4=MENU_GROUP_COMMAND:New(_group,"Request Smoke (".._label..")",_rootPath,self._Reqsmoke,self,_unitName)
 if self.AllowIRStrobe then
-local _rootMenu5=MENU_GROUP_COMMAND:New(_group,"Request IR Strobe",_rootPath,self._ReqIRStrobe,self,_unitName):Refresh()
-else
-_rootMenu4:Refresh()
+_rootMenu4=MENU_GROUP_COMMAND:New(_group,"Request IR Strobe (".._label..")",_rootPath,self._ReqIRStrobe,self,_unitName)
 end
+_lastCommand=_rootMenu4
 end
+if _lastCommand then
+_lastCommand:Refresh()
 end
 end
 end

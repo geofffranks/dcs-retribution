@@ -344,6 +344,9 @@ end
 -- An AI rescue helicopter with no player aboard (event-path mock).
 local function heli_unit(name, x, z)
     local group = {
+        getName = function()
+            return name
+        end,
         getCategory = function()
             return Group.Category.HELICOPTER
         end,
@@ -381,6 +384,9 @@ end
 local function heli_group(name, x, z)
     local unit = heli_unit(name, x, z)
     return {
+        getName = function()
+            return name
+        end,
         isExist = function(self)
             return true
         end,

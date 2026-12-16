@@ -155,9 +155,13 @@ local function test_interleaved_blue_red_ejections_land_in_order()
 end
 
 -- A landing whose event carries no identifiable aircraft (place is nil, e.g.
--- the source aircraft was destroyed) must not rewrite any recorded ejection:
--- the at-ejection coordinates stay.
-local function test_landing_without_identity_keeps_original_coords()
+-- the source aircraft was destroyed) is attributed to the closest un-landed
+-- ejection within a parachute's drift of the touchdown, so the survivor is
+-- still placed where a rescuer saw the chute come down. Unrelated concurrent
+-- ejections and opposing-coalition landings stay excluded by the drift and
+-- coalition bounds, and a landing naming an aircraft we never recorded still
+-- mutates nothing.
+local function test_landing_without_identity_attributes_by_proximity()
     setup(os.tmpname())
     local survivor = aircraft("Aircraft C", 500, 600)
     eject(survivor)
@@ -165,8 +169,10 @@ local function test_landing_without_identity_keeps_original_coords()
     parachute_lands(999, 999, nil)
 
     local c = ejection_for("Aircraft C")
-    check(c ~= nil and not c.landed, "no landing recorded without identity")
-    check(c.x == 500 and c.z == 600, "original ejection coordinates retained")
+    check(c ~= nil and c.landed,
+        "unidentified touchdown attributed to the pending ejection")
+    check(c.x == 999 and c.z == 999,
+        "record refined with the touchdown position")
 end
 
 -- A landing attributed to an aircraft we never recorded must not steal the
@@ -185,7 +191,7 @@ end
 
 local function main()
     test_interleaved_blue_red_ejections_land_in_order()
-    test_landing_without_identity_keeps_original_coords()
+    test_landing_without_identity_attributes_by_proximity()
     test_landing_of_unknown_aircraft_mutates_nothing()
     print("dcs_retribution_events_test: " .. passed .. " checks passed")
 end

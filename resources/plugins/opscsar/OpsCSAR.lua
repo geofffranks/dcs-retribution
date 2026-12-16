@@ -119,6 +119,46 @@ local function opscsar_main()
     -- Survivors this close to the one being collected come out on the same lift.
     local cluster_radius = tonumber(cfg.clusterRadius) or 0
 
+    -- The mission's client flights, by DCS group name.
+    --
+    -- DCS gives the scripting engine no way to tell an unoccupied client slot
+    -- from an AI aircraft, but Retribution generated the mission and knows
+    -- exactly which groups carry client slots. It matters because an empty
+    -- client aircraft -- the parked one a pilot just walked out of, or another
+    -- empty slot on the flight -- sits close enough to a survivor to pass
+    -- every proximity check here, and would otherwise be credited with the
+    -- pickup and used for signal smoke as if it were a rescue helicopter sent
+    -- for them. An empty client is not a tasked AI rescue flight: nobody's
+    -- rescuer until somebody is flying it, and then Ops.CSAR owns the pickup.
+    local client_flights = {}
+    if type(cfg.clientFlights) == "table" then
+        for _, flight in pairs(cfg.clientFlights) do
+            if type(flight.groupName) == "string" and flight.groupName ~= "" then
+                client_flights[flight.groupName] = true
+            end
+        end
+    end
+
+    -- Readable pilot identity for the AI aircraft the mission generates, by
+    -- DCS unit name. A Retribution unit name identifies the package target
+    -- rather than the crew, and the scripting engine has no other name for an
+    -- AI pilot -- so without this the mayday and SAR calls would announce the
+    -- raw unit name (or a bare aircraft type). Human ejectees are not listed:
+    -- DCS reports a player's own name, and Ops.CSAR already uses it.
+    local ai_pilot_names = {}
+    if type(cfg.aiPilots) == "table" then
+        for _, entry in pairs(cfg.aiPilots) do
+            if
+                type(entry) == "table"
+                and type(entry.unitName) == "string"
+                and type(entry.pilot) == "string"
+                and entry.pilot ~= ""
+            then
+                ai_pilot_names[entry.unitName] = entry.pilot
+            end
+        end
+    end
+
     opscsar_log(
         "=== CSAR starting (default AI pickup: "
         .. (hover_extraction and "scripted hover extraction" or "DCS embark on landing")
@@ -398,6 +438,20 @@ local function opscsar_main()
                 local name = event.initiator:getName()
                 if name ~= nil then
                     birth_gen_by_name[name] = (birth_gen_by_name[name] or 0) + 1
+                    -- A birth for a name that still has recorded passengers
+                    -- means the aircraft carrying them is gone and this is a
+                    -- same-name replacement. The passengers went down with
+                    -- the original airframe; the replacement starts empty, so
+                    -- it can neither inherit them nor be credited with their
+                    -- delivery later.
+                    if onboard[name] ~= nil and next(onboard[name]) ~= nil then
+                        onboard[name] = nil
+                        opscsar_log(
+                            "Helicopter "
+                                .. name
+                                .. " was replaced; its recorded passengers went down with it."
+                        )
+                    end
                 end
             end)
         end
@@ -656,6 +710,298 @@ local function opscsar_main()
             end
         end
 
+        -- Dynamic survivors spawn from the mission's pilot template group,
+        -- whose hidden/hiddenOnMFD flags exist only to keep the never
+        -- activated template out of the F10 map and MFD. SPAWN deep-copies
+        -- that template for every spawn and hands the copy to DCS unchanged,
+        -- so the survivor inherits the template's invisibility exactly where
+        -- a rescuer needs to see them. Flip the flags on the template around
+        -- the spawn: only the copy passed to DCS carries them, and the
+        -- template itself is restored before this returns.
+        local spawn_pilot_in_field = my._SpawnPilotInField
+        function my:_SpawnPilotInField(country, point, frequency, wetfeet)
+            local templates =
+                _DATABASE and _DATABASE.Templates and _DATABASE.Templates.Groups
+            local saved = {}
+            local function make_visible()
+                for _, name in pairs({ self.template, self.wetfeettemplate }) do
+                    local entry = name and templates and templates[name]
+                    local template = entry and entry.Template
+                    if template then
+                        if saved[template] == nil then
+                            saved[template] = {
+                                hidden = template.hidden,
+                                hiddenOnMFD = template.hiddenOnMFD,
+                            }
+                        end
+                        template.hidden = false
+                        template.hiddenOnMFD = false
+                    end
+                end
+            end
+            local function restore()
+                for template, flags in pairs(saved) do
+                    template.hidden = flags.hidden
+                    template.hiddenOnMFD = flags.hiddenOnMFD
+                end
+            end
+            make_visible()
+            local ok, group, alias =
+                pcall(spawn_pilot_in_field, self, country, point, frequency, wetfeet)
+            restore()
+            if not ok then
+                error(group, 0)
+            end
+            return group, alias
+        end
+
+        -- Announce mid-mission ejectees by their campaign pilot identity.
+        -- MOOSE derives everything it says about a new survivor from the
+        -- aircraft itself: the mayday names the raw DCS type and the F10
+        -- active-rescue list calls them "AI Pilot of <aircraft/slot>",
+        -- because the scripting engine has no other name for an AI pilot.
+        -- Mission generation knows which campaign pilot flies each unit, so
+        -- pass that name as the mayday identity and force it as the F10 list
+        -- description. Neither is a tracking key (Ops.CSAR keys survivors by
+        -- group name), so this only changes what is announced. Unknown
+        -- aircraft keep MOOSE's own identification as the fallback, and human
+        -- ejectees keep the player-name path untouched.
+        local add_csar = my._AddCsar
+        function my:_AddCsar(
+            coalition_side,
+            country,
+            point,
+            typename,
+            unit_name,
+            player_name,
+            freq,
+            no_message,
+            description,
+            forcedesc
+        )
+            local identity = nil
+            if (player_name == nil or player_name == "") and unit_name ~= nil then
+                identity = ai_pilot_names[unit_name]
+            end
+            if identity == nil then
+                return add_csar(
+                    self,
+                    coalition_side,
+                    country,
+                    point,
+                    typename,
+                    unit_name,
+                    player_name,
+                    freq,
+                    no_message,
+                    description,
+                    forcedesc
+                )
+            end
+            return add_csar(
+                self,
+                coalition_side,
+                country,
+                point,
+                identity, -- the mayday: "<identity> is down."
+                unit_name,
+                player_name,
+                freq,
+                no_message,
+                identity, -- the F10 active list, forced over the aircraft text
+                true
+            )
+        end
+
+        -- ------------------------------------------------------------------
+        -- Airborne live rescue location. MOOSE spawns a dynamic survivor at
+        -- the ejection point immediately, but the parachute drifts and
+        -- touches down kilometres away -- and that touchdown is what a
+        -- rescuer actually saw. Record airborne ejections for this side, and
+        -- when the parachute lands, move the survivor to the touchdown
+        -- point.
+        --
+        -- DCS offers no way to link a landing-after-ejection back to the
+        -- aircraft it came from (the parachutist carries no usable identity),
+        -- so the touchdown is attributed to the closest unclaimed recorded
+        -- ejection. Unrelated concurrent ejections are typically far apart
+        -- while a chute lands within drift distance of its own ejection
+        -- point, so the closest match is the right one in practice. When no
+        -- recorded ejection is left to attribute, the landing is ignored and
+        -- the survivor stays where it is -- MOOSE's ejection-point spawn, or
+        -- Retribution's own post-mission placement, keeps a usable survivor
+        -- either way. The move reuses MOOSE's own _AddCsar, so water
+        -- touchdowns still get wet feet, the ADF beacon and the F10 menu are
+        -- re-registered for the new position, and the survivor keeps the
+        -- original aircraft's identity for same-turn delivery attribution.
+        -- ------------------------------------------------------------------
+        -- A parachute drifts only a short distance from where its ejection
+        -- started; a touchdown farther away than this is unrelated to the
+        -- pending ejection and must leave the survivor where it came down.
+        local PARACHUTE_DRIFT_RADIUS = 5000
+        -- A parachute descent is over well within this much mission time;
+        -- pending ejections older than this can no longer own a touchdown.
+        local MAX_PARACHUTE_DESCENT_SECONDS = 15 * 60
+
+        local pending_ejections = {}
+        local ejection_recorded_at = {}
+
+        local ejection_touchdown_events = {}
+        function ejection_touchdown_events:onEvent(event)
+            pcall(function()
+                if event == nil or event.initiator == nil then
+                    return
+                end
+                if event.id == world.event.S_EVENT_EJECTION then
+                    -- Walking out of a parked aircraft also fires an ejection
+                    -- event; MOOSE spawns that survivor at the aircraft
+                    -- itself, which is already where the pilot is. Only a
+                    -- genuinely airborne ejection leaves a parachute that
+                    -- drifts away from where it started.
+                    local ok, airborne = pcall(function()
+                        return event.initiator:inAir()
+                    end)
+                    if ok and airborne == false then
+                        return
+                    end
+                    local group = event.initiator:getGroup()
+                    if group == nil or group:getCoalition() ~= my.coalition then
+                        return
+                    end
+                    local name = event.initiator:getName()
+                    if name == nil then
+                        return
+                    end
+                    local now = timer.getTime()
+                    -- PilotDead can accompany Ejection for the same crew;
+                    -- record each aircraft once.
+                    if now - (ejection_recorded_at[name] or -math.huge) < 10 then
+                        return
+                    end
+                    ejection_recorded_at[name] = now
+                    local record = { name = name, at = now }
+                    local oktype, typename =
+                        pcall(function() return event.initiator:getTypeName() end)
+                    if oktype then
+                        record.typename = typename
+                    end
+                    local okcountry, country =
+                        pcall(function() return event.initiator:getCountry() end)
+                    if okcountry then
+                        record.country = country
+                    end
+                    local okpos, position =
+                        pcall(function() return event.initiator:getPoint() end)
+                    if okpos and position then
+                        record.x = position.x
+                        record.z = position.z
+                    end
+                    pending_ejections[name] = record
+                elseif event.id == world.event.S_EVENT_LANDING_AFTER_EJECTION then
+                    local okpos, position =
+                        pcall(function() return event.initiator:getPoint() end)
+                    if not okpos or position == nil then
+                        return
+                    end
+                    -- Only our own side's parachutes are attributed; an
+                    -- opposing-coalition touchdown must not move a friendly
+                    -- survivor.
+                    local okcoal, coalition =
+                        pcall(function() return event.initiator:getCoalition() end)
+                    if okcoal and coalition ~= my.coalition then
+                        return
+                    end
+                    local now = timer.getTime()
+                    -- A descent older than the maximum is over regardless of
+                    -- whether its touchdown was seen: drop the record so it
+                    -- can never steal a later, unrelated touchdown. The
+                    -- survivor stays where it was ejected.
+                    for name, record in pairs(pending_ejections) do
+                        if
+                            record.at == nil
+                            or now - record.at > MAX_PARACHUTE_DESCENT_SECONDS
+                        then
+                            pending_ejections[name] = nil
+                        end
+                    end
+                    -- The closest recorded ejection owns this touchdown, but
+                    -- only within a plausible parachute drift of its ejection
+                    -- point; a farther touchdown is unrelated and leaves the
+                    -- survivor usable at its ejection position.
+                    local best_name = nil
+                    local best_distance = nil
+                    local drift_squared = PARACHUTE_DRIFT_RADIUS * PARACHUTE_DRIFT_RADIUS
+                    for name, record in pairs(pending_ejections) do
+                        if record.x ~= nil and record.z ~= nil then
+                            local dx = record.x - position.x
+                            local dz = record.z - position.z
+                            local distance = dx * dx + dz * dz
+                            if
+                                distance <= drift_squared
+                                and (best_distance == nil or distance < best_distance)
+                            then
+                                best_name = name
+                                best_distance = distance
+                            end
+                        end
+                    end
+                    if best_name == nil then
+                        return
+                    end
+                    local record = pending_ejections[best_name]
+                    -- The parachute has touched down, so this ejection's
+                    -- drift is over either way: consume the record before
+                    -- deciding what to do, so a stale record can never steal
+                    -- a later, unrelated touchdown.
+                    pending_ejections[best_name] = nil
+                    -- Only move a survivor MOOSE actually spawned for this
+                    -- ejection. With no such survivor there is nothing to
+                    -- duplicate; Retribution places one after the mission.
+                    local entry = nil
+                    for _, pilot in pairs(my.downedPilots) do
+                        if
+                            pilot.originalUnit == best_name
+                            and pilot.alive ~= false
+                            and pilot.group ~= nil
+                            and pilot.group:isExist()
+                        then
+                            entry = pilot
+                        end
+                    end
+                    if entry == nil then
+                        return
+                    end
+                    opscsar_log(
+                        "Moving the survivor of "
+                            .. best_name
+                            .. " to their parachute touchdown."
+                    )
+                    local coord = COORDINATE:NewFromVec3({
+                        x = position.x,
+                        y = position.y or 0,
+                        z = position.z,
+                    })
+                    -- Spawn the replacement first: if MOOSE cannot spawn at
+                    -- the touchdown, the original survivor stays where it is
+                    -- rather than being destroyed for nothing.
+                    my:_AddCsar(
+                        my.coalition,
+                        record.country,
+                        coord,
+                        record.typename,
+                        record.name,
+                        entry.player ~= "" and entry.player or nil,
+                        my:_GenerateADFFrequency(),
+                        my.suppressmessages,
+                        "none"
+                    )
+                    entry.group:Destroy(false)
+                    my:_RemoveNameFromDownedPilots(entry.name)
+                end
+            end)
+        end
+        world.addEventHandler(ejection_touchdown_events)
+
         opscsar_log(side_name .. " Ops.CSAR started (template=" .. template .. ")")
         return my
     end
@@ -750,12 +1096,27 @@ local function opscsar_main()
         return false
     end
 
+    -- Whether this group is a human's flight at all: generated with client
+    -- slots (see client_flights above), or actually crewed right now, which
+    -- also covers helicopters MOOSE spawned at runtime for a re-occupied slot.
+    -- The AI-only checks below skip these groups entirely: a crewed flight is
+    -- Ops.CSAR's to handle, and an empty client is an abandoned airframe --
+    -- the one a pilot just walked out of -- not a rescue helicopter sent for
+    -- the survivor.
+    local function group_is_client_flight(group)
+        local name = group:getName()
+        if name ~= nil and client_flights[name] then
+            return true
+        end
+        return group_has_player(group)
+    end
+
     -- Nearest live helicopter of `side` within `radius` of the point and no higher
-    -- than `max_agl`. `ai_only` skips player-crewed flights, which Ops.CSAR owns.
+    -- than `max_agl`. `ai_only` skips client flights, which Ops.CSAR owns.
     local function helo_near(side_const, px, pz, radius, max_agl, ai_only)
         local groups = coalition.getGroups(side_const, Group.Category.HELICOPTER) or {}
         for _, group in pairs(groups) do
-            if group:isExist() and not (ai_only and group_has_player(group)) then
+            if group:isExist() and not (ai_only and group_is_client_flight(group)) then
                 for _, unit in pairs(group:getUnits() or {}) do
                     if unit:isExist() and unit:getLife() > 0 then
                         local point = unit:getPoint()
@@ -1092,10 +1453,13 @@ local function opscsar_main()
             if group == nil or group:getCategory() ~= Group.Category.HELICOPTER then
                 return false
             end
-            -- Crewed flights are Ops.CSAR's to handle; it reports their pickups
-            -- itself, on delivery. Asked of the whole group so an AI wingman in a
-            -- player's flight doesn't land us in the AI path.
-            return not group_has_player(group)
+            -- Client flights are never the AI path: a crewed one is Ops.CSAR's
+            -- to handle -- it reports their pickups itself, on delivery -- and
+            -- an empty one is an abandoned airframe (the one a pilot just
+            -- walked out of), not a rescue helicopter that landed for the
+            -- survivor. Asked of the whole group so an AI wingman in a player's
+            -- flight doesn't land us in the AI path either.
+            return not group_is_client_flight(group)
         end)
         return ok and result == true
     end

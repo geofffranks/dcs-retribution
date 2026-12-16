@@ -22,6 +22,13 @@ kill_events = {} -- killed units will be added via S_EVENT_KILL
 base_capture_events = {}
 destroyed_objects_positions = {} -- will be added via S_EVENT_DEAD event
 ejection_events = {} -- {unit=<aircraft unit name>, x=, z=} added via S_EVENT_EJECTION
+-- A parachute drifts only a short distance from where its ejection started; a
+-- touchdown farther away than this is unrelated to the recorded ejection, which
+-- keeps its usable ejection position.
+local PARACHUTE_DRIFT_RADIUS = 5000
+-- A parachute descent is over well within this much mission time; recorded
+-- ejections older than this can no longer own a touchdown.
+local MAX_PARACHUTE_DESCENT_SECONDS = 15 * 60
 ejectees_by_unit = {} -- unit name -> its ejection record, for same-turn survivor attribution
 csar_rescued = {} -- UUID strings of downed pilots rescued by Ops.CSAR (see OpsCSAR.lua)
 csar_rescued_details = {} -- {uuid=, ejectee=<aircraft unit name>} for same-turn ejectee attribution
@@ -248,6 +255,15 @@ local function onEvent(event)
         local ok, name = pcall(function() return event.initiator:getName() end)
         if ok and name then
             local ejection = { unit = name }
+            local oktime, now = pcall(function() return timer.getTime() end)
+            if oktime then
+                ejection.at = now
+            end
+            local okcoal, coalition =
+                pcall(function() return event.initiator:getCoalition() end)
+            if okcoal then
+                ejection.coalition = coalition
+            end
             local posOk, position = pcall(function() return event.initiator:getPosition() end)
             if posOk and position and position.p then
                 ejection.x = position.p.x
@@ -268,17 +284,18 @@ local function onEvent(event)
         if posOk and position then
             -- The initiator is the parachutist; per the DCS scripting engine the
             -- event's `place` is the aircraft the pilot ejected from (it can be
-            -- invalid if that aircraft was destroyed). Only refine the recorded
-            -- ejection whose unit name matches that aircraft: a landing from
-            -- another side's or another aircraft's ejection must never overwrite
-            -- it, and with no identifiable place the recorded ejection position
-            -- stays as it was.
+            -- invalid if that aircraft was destroyed). When that aircraft is
+            -- identifiable, only refine the recorded ejection whose unit name
+            -- matches it: a landing from another side's or another aircraft's
+            -- ejection must never overwrite it, and with no identifiable place
+            -- the recorded ejection position stays as it was.
             local nameOk, aircraft_name = pcall(function()
                 if event.place and event.place.getName then
                     return event.place:getName()
                 end
                 return nil
             end)
+            local matched = false
             if nameOk and aircraft_name then
                 for i = #ejection_events, 1, -1 do
                     local ej = ejection_events[i]
@@ -287,8 +304,71 @@ local function onEvent(event)
                         ej.z = position.z
                         ej.landed = true
                         dirty_state = true
+                        matched = true
                         break
                     end
+                end
+                if not matched then
+                    -- The touchdown belongs to an aircraft we never recorded
+                    -- (or already settled): it must not steal the position of
+                    -- an unrelated pending ejection.
+                    return
+                end
+            end
+            if not matched then
+                -- Attribute the touchdown to the un-landed ejection it is closest
+                -- to. Chutes drift, but unrelated concurrent ejections are
+                -- typically far apart while a parachute lands within drift
+                -- distance of its own ejection point, so the closest match is the
+                -- right one; the old most-recent-un-landed rule handed every
+                -- touchdown to whichever aircraft ejected last. With nothing
+                -- un-landed to attribute, the records keep their ejection
+                -- positions, which still places a usable survivor after the
+                -- mission.
+                local okcoal, coalition =
+                    pcall(function() return event.initiator:getCoalition() end)
+                local oktime, now = pcall(function() return timer.getTime() end)
+                if not oktime or type(now) ~= "number" then
+                    now = nil
+                end
+                local drift_squared = PARACHUTE_DRIFT_RADIUS * PARACHUTE_DRIFT_RADIUS
+                local best = nil
+                local best_distance = nil
+                for i = 1, #ejection_events do
+                    local ej = ejection_events[i]
+                    if not ej.landed and ej.x ~= nil and ej.z ~= nil then
+                        -- An opposing-coalition parachute landing near a friendly
+                        -- ejection point must not move the friendly record; a
+                        -- record without a coalition (impossible today) keeps the
+                        -- old behaviour.
+                        local other_coalition = ej.coalition ~= nil
+                            and coalition ~= nil
+                            and ej.coalition ~= coalition
+                        -- A descent older than the maximum is over regardless of
+                        -- whether its touchdown was seen; the record keeps its
+                        -- ejection position instead of stealing a later touchdown.
+                        local expired = ej.at ~= nil
+                            and now ~= nil
+                            and now - ej.at > MAX_PARACHUTE_DESCENT_SECONDS
+                        if not other_coalition and not expired then
+                            local dx = ej.x - position.x
+                            local dz = ej.z - position.z
+                            local distance = dx * dx + dz * dz
+                            if
+                                distance <= drift_squared
+                                and (best == nil or distance < best_distance)
+                            then
+                                best = ej
+                                best_distance = distance
+                            end
+                        end
+                    end
+                end
+                if best ~= nil then
+                    best.x = position.x
+                    best.z = position.z
+                    best.landed = true
+                    dirty_state = true
                 end
             end
         end

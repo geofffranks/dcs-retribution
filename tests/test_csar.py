@@ -1416,6 +1416,45 @@ def test_require_open_doors_is_wired_to_ops_csar() -> None:
     assert 'my.pilotmustopendoors = cfg.requireOpenDoors == "true"' in _opscsar_lua()
 
 
+def test_dynamic_survivors_spawn_visible() -> None:
+    """Ops.CSAR spawns mid-mission survivors from the hidden pilot template, and
+    SPAWN hands a copy of that template straight to DCS with its flags intact --
+    the survivor would be invisible on the F10 map and the MFD, exactly where a
+    rescuer needs to see them. The wrap in OpsCSAR.lua flips the flags on the
+    template around the spawn so only the spawned copy is affected; the Lua
+    harness opscsar_dynamic_survivor_test.lua checks the group table itself."""
+    lua = _opscsar_lua()
+    assert "template.hidden = false" in lua
+    assert "template.hiddenOnMFD = false" in lua
+    assert "function my:_SpawnPilotInField" in lua
+
+
+def test_ai_ejectees_are_announced_by_campaign_pilot_identity() -> None:
+    """A Retribution AI unit name identifies the package target, not the crew,
+    and the scripting engine has no other name for an AI pilot -- so the mayday
+    and the F10 active-rescue list would show the raw unit name. Mission
+    generation supplies the campaign pilot per unit (aiPilots); OpsCSAR.lua
+    hands it to Ops.CSAR only as display identity, never as a tracking key, and
+    human ejectees keep the player-name path. The Lua harness
+    opscsar_pilot_identity_test.lua drives the real plugin functions."""
+    lua = _opscsar_lua()
+    assert "ai_pilot_names[entry.unitName] = entry.pilot" in lua
+    assert "identity = ai_pilot_names[unit_name]" in lua
+    # Human ejectees keep their own identification.
+    assert '(player_name == nil or player_name == "") and unit_name ~= nil' in lua
+
+
+def test_sar_call_prefers_the_readable_identity() -> None:
+    """Ops.CSAR's "requests SAR" radio call announces the survivor by group or
+    unit name -- which carries an id fragment (preplaced pilots) or the raw
+    package-target unit name (mid-mission ejectees). The readable identity is
+    already on the tracking entry as desc, so the call uses it for the text
+    while every lookup keeps keying on the group name."""
+    moose = Path("resources/plugins/base/Moose.lua").read_text(encoding="utf-8")
+    assert 'beacon at %.2f KHz",_displayName,_coordinatesText,_freqk)' in moose
+    assert 'beacon at %.2f kilo hertz",_displayName,coordtext,_freqk)' in moose
+
+
 def test_ai_only_checks_are_asked_of_the_whole_group() -> None:
     """A Retribution flight is one DCS group holding the client slots and their AI
     wingmen. Testing units individually leaves the wingmen looking like an AI
@@ -1425,9 +1464,14 @@ def test_ai_only_checks_are_asked_of_the_whole_group() -> None:
     # One place asks the question, and it asks it of the group.
     assert lua.count("getPlayerName") == 1
     assert "local function group_has_player(group)" in lua
-    # Both consumers go through it: the proximity scan and the LZ event handler.
-    assert "not (ai_only and group_has_player(group))" in lua
-    assert "return not group_has_player(group)" in lua
+    # The group question sits behind the client-flight check -- an empty client
+    # is an abandoned airframe, not a rescuer -- and both consumers go through
+    # that: the proximity scan and the LZ event handler.
+    assert "local function group_is_client_flight(group)" in lua
+    assert lua.count("group_is_client_flight(group)") == 3
+    assert "return group_has_player(group)" in lua
+    assert "not (ai_only and group_is_client_flight(group))" in lua
+    assert "return not group_is_client_flight(group)" in lua
 
 
 def test_boarded_hook_resolves_the_pilot_from_our_own_list() -> None:
@@ -1446,6 +1490,51 @@ def test_aicsar_warning_does_not_fire_on_the_class_alone() -> None:
     every mission and sends players chasing a conflict that isn't there."""
     lua = _opscsar_lua()
     assert 'AICSAR ~= nil and AICSAR.lid ~= nil and AICSAR.lid ~= ""' in lua
+
+
+def _moose_menu_source() -> str:
+    path = Path("resources/plugins/base/Moose.lua")
+    lua = path.read_text(encoding="utf-8")
+    return lua.split("function CSAR:_AddMedevacMenuItem")[1].split(
+        "function CSAR:_GetDistance"
+    )[0]
+
+
+def test_f10_csar_scan_covers_every_crewed_helicopter_in_a_group() -> None:
+    """A two-client Retribution flight is one DCS group. Scanning only the
+    group's first alive unit put a single aircraft's name in csarUnits, so the
+    shared F10 menu and the boarding proximity loop both acted on that aircraft
+    while the other player's helicopter was invisible to the rescue: #2 could
+    sit over the survivor forever and nothing would happen until #1 arrived."""
+    menu = _moose_menu_source()
+    assert "GetFirstUnitAlive" not in menu
+    assert "for _,_unit in pairs(_group:GetUnits()or{})do" in menu
+
+
+def test_f10_csar_commands_are_labelled_per_aircraft() -> None:
+    """The CSAR menu belongs to the whole DCS group, so with two players in one
+    flight every command must name the aircraft it drives and be bound to that
+    aircraft's unit -- otherwise both players' menus silently drove whichever
+    aircraft the scan had seen first, including the bearings and ranges."""
+    menu = _moose_menu_source()
+    for command in (
+        "List Active CSAR",
+        "Check Onboard",
+        "Request Signal Flare",
+        "Request Smoke",
+    ):
+        assert f'"{command} (".._label..")"' in menu
+
+
+def test_replacement_helicopter_does_not_inherit_passengers() -> None:
+    """A same-name replacement is a fresh airframe: the passengers recorded
+    aboard the original went down with it. Without clearing them on the observed
+    birth, the replacement's delivery would credit (and report home) pilots who
+    were lost with the helicopter it replaced."""
+    lua = _opscsar_lua()
+    birth = lua.split("local birth_events = {}")[1].split("world.addEventHandler")[0]
+    assert "onboard[name] = nil" in birth
+    assert "birth_gen_by_name[name] = (birth_gen_by_name[name] or 0) + 1" in birth
 
 
 def _csar_planning_state(targets: list[DownedPilot], max_flights: int) -> Any:
@@ -2212,6 +2301,54 @@ def test_generate_csar_data_serializes_and_evaluates() -> None:
             blue=True,
         )
     }
+    # A flight with a client slot, generated under its real DCS group name.
+    # OpsCSAR.lua uses the group names to keep abandoned client aircraft --
+    # the parked one a pilot just walked out of, and other empty slots -- out
+    # of the AI rescue paths, because DCS cannot tell an empty client slot
+    # from an AI aircraft at runtime. The AI slots carry the campaign pilot
+    # identity for the mayday/SAR calls, here for two aircraft sharing a
+    # package target (their unit names differ only in the slot suffix) with a
+    # quoted name, which must survive Lua string generation.
+    from datetime import timedelta
+
+    from game.ato.starttype import StartType
+    from game.missiongenerator.aircraft.flightdata import FlightData
+
+    lead_unit = cast(
+        Any,
+        SimpleNamespace(
+            is_human=lambda: True,
+            callsign_as_str=lambda: "Enfield 11",
+            callsign_is_western=True,
+        ),
+    )
+    mission_data.flights = [
+        FlightData(
+            package=MagicMock(),
+            aircraft_type=MagicMock(),
+            squadron=MagicMock(),
+            flight_type=MagicMock(),
+            units=[lead_unit],
+            size=1,
+            friendly=Player.BLUE,
+            departure_delay=timedelta(seconds=0),
+            departure=MagicMock(),
+            arrival=MagicMock(),
+            divert=None,
+            waypoints=[],
+            intra_flight_channel=MagicMock(),
+            bingo_fuel=None,
+            joker_fuel=None,
+            custom_name=None,
+            laser_codes=[None],
+            start_type=StartType.COLD,
+            group_name="Rescuee Pilot CSAR|15|7|UH-60A|",
+            ai_pilot_names={
+                "Downed pilot: O'Brien's Barn|15|7|F-15C| Pilot #1": "Frank O'Brien",
+                "Downed pilot: O'Brien's Barn|15|7|F-15C| Pilot #2": 'Billy "Hawk" Ames',
+            },
+        )
+    ]
     generator = LuaGenerator.__new__(LuaGenerator)
     generator.game = game
     generator.mission_data = mission_data
@@ -2274,6 +2411,21 @@ def test_generate_csar_data_serializes_and_evaluates() -> None:
     # The mission's chosen clear ADF channel, in Hz. The test game is a mock, so
     # assert it is a plausible in-band value rather than a specific channel.
     assert int(csar.downedPilots[1].beaconHertz) > 0
+    # The group names that carry client slots, which OpsCSAR.lua uses to refuse
+    # an abandoned client aircraft as a rescuer.
+    assert csar.clientFlights[1].groupName == "Rescuee Pilot CSAR|15|7|UH-60A|"
+    # Readable pilot identity for the AI aircraft, by DCS unit name. Quoted
+    # names must survive serialization (the shared escaping helper preserves
+    # the quote style), and each aircraft of a shared
+    # package target keeps its own pilot.
+    assert (
+        csar.aiPilots[1].unitName == "Downed pilot: O'Brien's Barn|15|7|F-15C| Pilot #1"
+    )
+    assert csar.aiPilots[1].pilot == "Frank O'Brien"
+    assert (
+        csar.aiPilots[2].unitName == "Downed pilot: O'Brien's Barn|15|7|F-15C| Pilot #2"
+    )
+    assert csar.aiPilots[2].pilot == 'Billy "Hawk" Ames'
     rescue_ids = {
         csar.rescueTypes[i].dcs_id for i in range(1, len(csar.rescueTypes) + 1)
     }

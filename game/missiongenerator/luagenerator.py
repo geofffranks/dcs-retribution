@@ -458,6 +458,33 @@ class LuaGenerator:
             type_item.add_key_value("dcs_id", aircraft.dcs_id)
             type_item.add_key_value("capacity", str(max(1, aircraft.cabin_size)))
 
+        # The groups that carry client slots, by DCS group name. DCS gives the
+        # scripting engine no way to tell an unoccupied client slot from an AI
+        # aircraft, but an empty client is an abandoned airframe -- the one a
+        # pilot just walked out of, and any other empty slot on the flight --
+        # not a rescue helicopter sent for the survivor. OpsCSAR.lua uses this
+        # list to keep them out of the AI rescue paths; a crewed client flight
+        # is Ops.CSAR's to handle either way.
+        client_flights = csar_object.get_or_create_item("clientFlights")
+        for flight in self.mission_data.flights:
+            if not flight.client_units:
+                continue
+            item = client_flights.add_item()
+            item.add_key_value("groupName", flight.group_name)
+
+        # Readable pilot identity for the AI aircraft, by DCS unit name. A
+        # Retribution unit name identifies the package target rather than the
+        # crew and the scripting engine has no other name for an AI pilot, so
+        # without this the mayday and SAR calls would announce the raw unit
+        # name. Human pilots are not listed: DCS reports a player's own name,
+        # and Ops.CSAR already uses it.
+        ai_pilots = csar_object.get_or_create_item("aiPilots")
+        for flight in self.mission_data.flights:
+            for unit_name, pilot_name in flight.ai_pilot_names.items():
+                item = ai_pilots.add_item()
+                item.add_key_value("unitName", unit_name)
+                item.add_key_value("pilot", pilot_name)
+
     def _serialize_atis_lua(self) -> str:
         """Return a Lua assignment for dcsRetribution.Atis, or '' when empty.
 
