@@ -1,4 +1,4 @@
--- Recon/KICAS runtime contact spotting and explicit Overlord reporting.
+-- Recon/KICAS runtime contact spotting and explicit Warden reporting.
 --
 -- Part of tk dr-vcrn (shared Recon/KICAS reporting). This script only runs the
 -- *runtime* half of the system: spotting, per-flight F10 menus, explicit report
@@ -20,7 +20,7 @@
 -- Once the flight's occupied players are airborne and depart the JOIN point
 -- (per unit: closest approach within 5 NM, followed by growth past 1 NM), the
 -- flight is prompted once to check in; the F10 menu then carries a single
--- "Check in with Overlord" command whose acknowledgement is idempotent and
+-- "Check in with Warden" command whose acknowledgement is idempotent and
 -- shared by the whole flight. Flights without a JOIN position are never
 -- prompted, nor are flights that checked in already.
 --
@@ -447,7 +447,7 @@ local function contact_label(site_uuid, flight)
     return "Report contact: " .. table.concat(parts, ", ")
 end
 
--- Menu entry set for a flight: the one-time Overlord check-in command once the
+-- Menu entry set for a flight: the one-time Warden check-in command once the
 -- flight has been prompted after departing JOIN (or already sees contacts),
 -- and one report command per observed, unreported site.
 local function menu_entries(flight)
@@ -467,7 +467,7 @@ local function menu_entries(flight)
     if not flight.checked_in and (flight.prompted or unreported) then
         table.insert(entries, 1, {
             key = "checkin",
-            label = "Check in with Overlord",
+            label = "Check in with Warden",
             handler = recon_reporting.check_in,
             args = { flight.group_id },
         })
@@ -506,7 +506,7 @@ local function rebuild_flight_menu(flight)
     end
     remove_flight_menu(flight.group_id)
     local ok_root, root = pcall(missionCommands.addSubMenuForGroup,
-        flight.group_id, "Overlord Intel")
+        flight.group_id, "Warden Intel")
     if not ok_root or root == nil then
         -- Keep the stale signature unset so the next poll retries the build.
         flight.menu_signature = nil
@@ -548,7 +548,7 @@ function recon_reporting.check_in(group_id)
                 local ok_id, unit_id = pcall(function() return unit:getID() end)
                 if ok_id and type(unit_id) == "number" then
                     pcall(trigger.action.outTextForUnit, unit_id,
-                        "Overlord copies, " .. flight.name .. " checked in.", 10)
+                        "Warden copies, " .. flight.name .. " checked in.", 10)
                 end
             end
         end
@@ -573,8 +573,8 @@ local function prompt_check_in(flight)
                 local ok_id, unit_id = pcall(function() return unit:getID() end)
                 if ok_id and type(unit_id) == "number" then
                     pcall(trigger.action.outTextForUnit, unit_id,
-                        "Overlord: " .. flight.name
-                            .. ", check in via F10 > Overlord Intel > Check in with Overlord.",
+                        "Warden: " .. flight.name
+                            .. ", check in via F10 > Warden Intel > Check in with Warden.",
                         20)
                 end
             end
@@ -745,7 +745,7 @@ function recon_reporting.submit_report(group_id, site_uuid)
                 local ok_id, unit_id = pcall(function() return unit:getID() end)
                 if ok_id and type(unit_id) == "number" then
                     pcall(trigger.action.outTextForUnit, unit_id,
-                        "Overlord copies, report received.", 10)
+                        "Warden copies, report received.", 10)
                 end
             end
         end
