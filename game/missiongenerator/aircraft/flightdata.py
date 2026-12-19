@@ -6,7 +6,6 @@ from typing import Optional, TYPE_CHECKING
 
 from dcs.flyingunit import FlyingUnit
 
-from game.ato.starttype import StartType
 from game.callsigns import create_group_callsign_from_unit
 from game.squadrons import Squadron
 
@@ -73,18 +72,8 @@ class FlightData:
 
     custom_name: Optional[str]
 
-    #: How the flight starts (cold, warm, runway, or in-flight).
-    start_type: StartType
-
-    #: The DCS group name the flight was generated under, so mission generation
-    #: can tell injected Lua which groups hold client slots.
-    group_name: str = ""
-
-    #: Readable pilot identity for the flight's AI slots, by DCS unit name. The
-    #: scripting engine has no other name for an AI pilot, and a Retribution
-    #: unit name identifies the package target rather than the crew, so mission
-    #: generation supplies the campaign pilot for the radio calls and lists.
-    ai_pilot_names: dict[str, str] = field(default_factory=dict)
+    #: Position of cockpit waypoint 2 in the generated DCS route, if present.
+    cockpit_waypoint2: tuple[float, float] | None = None
 
     callsign: str = field(init=False)
 
