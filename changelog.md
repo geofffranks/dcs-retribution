@@ -1,6 +1,7 @@
 # Retribution v1.6.0
 
 ## Bugfixes
+* **[Missions]** Fixed generated missions failing at startup and Warden recon reporting/state export not recurring: the stale bundled-MIST work-order entry is removed, base scripts load in dependency order (Moose, retribution_utils, json first), and the Recon/KICAS runtime uses the native DCS scheduler and per-player trigger texts instead of MIST — keeping the 10 s poll cadence, the 20 s waypoint check-in prompt, Warden radio exchanges, and the 15 s state-write cadence unchanged.
 * **[Missions]** Fixed mission generation crashing with `'FlightData' object has no attribute 'group_name'` when launching any mission with CSAR enabled: a merge dropped the flight data fields the generated mission relies on (client-flight group names, AI pilot identities, and the spawn start type), also breaking Pretense generation and Recon kneeboard departure pages. All three fields and their population are restored.
 * **[Missions]** Fixed Recon/KICAS Overlord F10 menus and check-in prompts never appearing for player slots whose generated DCS unit names contain double quotes (e.g. coordinate-bearing search-area callsigns): emitted Lua now preserves unit names exactly instead of replacing quotes with apostrophes, so the reporting runtime can find the player's aircraft.
 * **[Missions]** Fixed mission generation failing with `'Point' object has no attribute 'alt'` when Taking Off with a player Recon or KICAS flight in the package.

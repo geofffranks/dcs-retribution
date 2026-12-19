@@ -35,9 +35,9 @@
 --      submitted sites only (A and C; B and the targeted flights have none),
 --      targeted sortie record for the flight's site-A target with metadata
 --      position and end state.
---   6. Advancing the simulated clock runs the poll through the mist scheduling
---      path: the registered task carries a repeat interval and fires once per
---      interval (three intervals -> three polls) while rescheduling itself.
+--   6. Advancing the simulated clock runs the poll through the native DCS
+--      scheduling path: the registered callback returns its next run time and
+--      fires once per interval (three intervals -> three polls).
 
 local script_path = arg[1] or error("usage: harness.lua <recon_reporting.lua> <json.lua> [audio_durations.lua] [audio.lua]")
 local json_path = arg[2] or error("usage: harness.lua <recon_reporting.lua> <json.lua> [audio_durations.lua] [audio.lua]")
@@ -74,9 +74,13 @@ local SITE_G = "77777777-7777-7777-7777-777777777777"
 
 -- Stub DCS world ------------------------------------------------------------
 
+local next_stub_unit_id = 0
+
 local function make_unit(name, opts)
     opts = opts or {}
+    next_stub_unit_id = next_stub_unit_id + 1
     local unit = {
+        _id = opts.id or next_stub_unit_id,
         _name = name,
         _point = opts.point or { x = 1000, y = 5, z = 2000 },
         _life = opts.life or 100,
@@ -101,6 +105,9 @@ local function make_unit(name, opts)
     end
     function unit:getName()
         return self._name
+    end
+    function unit:getID()
+        return self._id
     end
     function unit:inAir()
         return self._in_air
@@ -295,21 +302,17 @@ RADIOQUEUE = {
     end,
 }
 radio = { modulation = { AM = "AM" } }
-mist = {
-    Logger = {
-        new = function()
-            return { info = function() end, warn = function() end }
-        end,
-    },
-    scheduleFunction = function(fn, args, time, rep)
-        scheduled[#scheduled + 1] = { fn = fn, args = args, time = time, rep = rep }
+-- Native DCS message and scheduler surfaces; the runtime no longer uses MIST.
+trigger = { action = {
+    outTextForUnit = function(unit_id, text, display_time, _clear_view)
+        messages[#messages + 1] = {
+            unit_id = unit_id, text = text, display_time = display_time,
+        }
     end,
-    message = {
-        add = function(msg)
-            messages[#messages + 1] = msg
-        end,
-    },
-}
+} }
+timer.scheduleFunction = function(fn, args, time)
+    scheduled[#scheduled + 1] = { fn = fn, args = args, time = time }
+end
 
 -- Generation metadata (same shape the LuaData serializer emits). Every site
 -- unit appears under exactly one site: the exact-name mapping must never
@@ -570,9 +573,8 @@ end
 local unpack_args = table.unpack or unpack
 
 -- Advance the simulated clock, running every scheduled callback that comes
--- due, honoring the mist repeat contract: a task registered with a repeat
--- interval reschedules itself after each run; one without is removed after
--- firing once.
+-- due, honoring DCS's native scheduler contract: the callback's return value
+-- is its next absolute run time; returning nil removes the task.
 local function advance_clock(seconds)
     local horizon = STUB_TIME + seconds
     while true do
@@ -588,14 +590,9 @@ local function advance_clock(seconds)
         end
         local task = table.remove(scheduled, due_index)
         STUB_TIME = task.time
-        task.fn(unpack_args(task.args or {}))
-        if task.rep ~= nil and task.rep > 0 then
-            scheduled[#scheduled + 1] = {
-                fn = task.fn,
-                args = task.args,
-                time = task.time + task.rep,
-                rep = task.rep,
-            }
+        local next_time = task.fn(unpack_args(task.args or {}))
+        if type(next_time) == "number" then
+            scheduled[#scheduled + 1] = { fn = task.fn, args = task.args, time = next_time }
         end
     end
     STUB_TIME = horizon
@@ -855,7 +852,7 @@ for index = audio_before_checkin + 1, audio_after_checkin do
 end
 assert(audio_subtitles == 2, "check-in must queue exactly two logical audio lines")
 assert(audio_after_checkin > audio_before_checkin, "check-in must queue one audio exchange")
-phase4.ack_text = nil
+phase4.checkin_audio_lines = audio_subtitles
 phase4.messages_after_checkin = #messages
 assert(phase4.messages_after_checkin == phase4.messages_before_checkin,
     "check-in must not add a duplicate HUD dialogue, got: "
@@ -967,7 +964,9 @@ recon_reporting.poll()
 local outside_messages = #messages - messages_before_waypoint2
 recon6_unit._point = { x = 255556, y = 10000, z = 0 }
 recon_reporting.poll()
-local boundary_text = messages[#messages].text
+local boundary_message = messages[#messages]
+local boundary_messages = #messages - messages_before_waypoint2
+local boundary_text = boundary_message.text
 local boundary_labels = command_labels_for(64)
 -- Stay inside, leave, re-enter, then use the invitation outside the radius.
 for _, x in ipairs({255555, 255557, 255555, 255557}) do
@@ -979,19 +978,26 @@ assert(invoke_checkin(64), "waypoint-2 prompt must offer check-in in F10")
 local checked_in_labels = command_labels_for(64)
 local waypoint2 = {
     outside_messages = outside_messages,
-    boundary_messages = #messages - messages_before_waypoint2 - 1,
+    boundary_messages = boundary_messages,
     boundary_text = boundary_text,
     boundary_labels = boundary_labels,
+    boundary_unit_id = boundary_message.unit_id,
+    boundary_display_time = boundary_message.display_time,
+    prompt_player_unit_id = recon6_unit:getID(),
     repeated_messages = repeated_messages,
     checked_in_labels = checked_in_labels,
 }
 assert(outside_messages == 0, "presence outside 3 NM must not prompt")
+assert(boundary_messages == 1, "crossing the radius must prompt exactly once")
 assert(boundary_text == "Tune your radio to Warden on 251 MHz AM. To check in, select F10 → Warden Intel → Check in with Warden.",
     "waypoint-2 prompt must use the approved frequency-specific copy")
 assert(#boundary_labels == 1 and boundary_labels[1] == "Check in with Warden",
     "the check-in F10 entry must remain available until used")
 assert(repeated_messages == 1, "waypoint-2 prompt must fire once per flight")
 assert(#checked_in_labels == 0, "using check-in removes its F10 entry")
+assert(boundary_message.unit_id == recon6_unit:getID()
+    and boundary_message.display_time == 20,
+    "the waypoint-2 prompt must go only to the flight's client slot, for 20 s")
 
 -- Phase 5: death evidence + finalize --------------------------------------------------
 
@@ -1020,40 +1026,38 @@ assert(reported_sites[SITE_D] == nil and reported_sites[SITE_E] == nil
 
 -- Phase 6: the scheduled poll task repeats ------------------------------------------
 --
--- The load-time registration must carry mist's repeat interval, and advancing
--- the simulated clock must execute the poll through the scheduling path, with
--- the task rescheduling itself after every run.
+-- The load-time registration goes through DCS's native one-shot scheduler, and
+-- advancing the simulated clock must execute the poll through the scheduling
+-- path, with the callback rescheduling itself at the returned time after every
+-- run.
 
 local registration = scheduled[1]
 assert(#scheduled == 1, "the poll loop must register exactly one task at load")
-assert(registration.rep == RECON_POLL_IN_SECONDS,
-    "the poll task must register with a repeat interval, got: "
-        .. tostring(registration.rep))
 assert(registration.time == 110, "the first poll is due one interval after load")
 
 local polls_before_phase6 = poll_count
 local messages_before_phase6 = #messages
 local removals_before_phase6 = #menus.removals
-advance_clock(3 * RECON_POLL_IN_SECONDS)
+advance_clock(4 * RECON_POLL_IN_SECONDS)
 
 local phase6 = {
-    rep = registration.rep,
     time = registration.time,
     poll_runs = poll_count - polls_before_phase6,
     messages = #messages - messages_before_phase6,
     removals = #menus.removals - removals_before_phase6,
     next_due = scheduled[1] and scheduled[1].time or nil,
-    next_rep = scheduled[1] and scheduled[1].rep or nil,
+    next_rep = scheduled[1]
+        and (scheduled[1].time - registration.time) / 4 or nil,
     root_63 = root_present(63),
     root_64 = root_present(64),
 }
-assert(phase6.poll_runs == 3,
-    "advancing three intervals must run the poll three times, got: "
+assert(phase6.poll_runs == 4,
+    "advancing four intervals must run the poll four times, got: "
         .. tostring(phase6.poll_runs))
 assert(phase6.messages == 0, "repeated polls must not re-prompt anyone")
 assert(phase6.removals == 0, "repeated polls must not churn any menu")
-assert(phase6.next_due == 140 and phase6.next_rep == RECON_POLL_IN_SECONDS,
-    "the poll task must keep rescheduling itself")
+assert(phase6.next_due == 150 and phase6.next_rep == RECON_POLL_IN_SECONDS,
+    "the poll task must keep rescheduling itself at the returned time")
 assert(phase6.root_63 and phase6.root_64, "repeated polls keep occupied roots in place")
 
 -- Emit everything ----------------------------------------------------------------------

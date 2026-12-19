@@ -88,9 +88,8 @@
 -- state is persisted by the next scheduled write.
 
 if not dcsRetribution or type(dcsRetribution.ReconReporting) ~= "table" then
-    if mist and mist.Logger then
-        mist.Logger:new("DCSRetribution", "info"):info(
-            "Recon reporting metadata absent; feature idle this mission")
+    if logger and logger.info then
+        logger:info("Recon reporting metadata absent; feature idle this mission")
     end
     return
 end
@@ -570,13 +569,20 @@ local function prompt_check_in(flight)
             player_units[#player_units + 1] = member.name
         end
     end
-    if #player_units > 0 and mist and mist.message and mist.message.add then
-        pcall(mist.message.add, {
-            text = "Tune your radio to Warden on " .. flight.frequency
-                .. " MHz AM. To check in, select F10 → Warden Intel → Check in with Warden.",
-            displayTime = 20,
-            msgFor = { units = player_units },
-        })
+    -- Per-player HUD text goes through the native DCS trigger; MIST is no
+    -- longer bundled, so each occupied client slot is addressed by unit id.
+    if #player_units > 0
+        and trigger and trigger.action and trigger.action.outTextForUnit then
+        for _, unit_name in ipairs(player_units) do
+            local unit = unit_by_name(unit_name)
+            local unit_id = unit and unit.getID and unit:getID()
+            if unit_id then
+                pcall(trigger.action.outTextForUnit, unit_id,
+                    "Tune your radio to Warden on " .. flight.frequency
+                        .. " MHz AM. To check in, select F10 → Warden Intel → Check in with Warden.",
+                    20, false)
+            end
+        end
     end
 end
 
@@ -1161,10 +1167,17 @@ for _, flight_meta in pairs(dcsRetribution.ReconReporting.TargetedFlights or {})
     end
 end
 
--- The fourth argument is the repeat interval; without it mist runs the task
--- once and removes it, which would end all polling after the first tick.
-mist.scheduleFunction(recon_reporting.poll, {}, timer.getTime() + RECON_POLL_IN_SECONDS,
-    RECON_POLL_IN_SECONDS)
+-- DCS's native scheduler is one-shot: returning the next due time from the
+-- callback keeps the poll recurring at the same 10 s cadence. The pcall keeps
+-- one failed poll from ending all polling.
+local function scheduled_poll()
+    local ok, err = pcall(recon_reporting.poll)
+    if not ok and logger and logger.warn then
+        logger:warn("Recon reporting poll failed: " .. tostring(err))
+    end
+    return timer.getTime() + RECON_POLL_IN_SECONDS
+end
+timer.scheduleFunction(scheduled_poll, nil, timer.getTime() + RECON_POLL_IN_SECONDS)
 
 if world and world.addEventHandler and world.event and world.event.S_EVENT_TAKEOFF then
     world.addEventHandler({

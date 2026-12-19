@@ -22,7 +22,9 @@ REPO_ROOT = Path(__file__).parents[1]
 HARNESS = REPO_ROOT / "tests" / "resources" / "lua" / "recon_reporting_harness.lua"
 RUNTIME = REPO_ROOT / "resources" / "plugins" / "base" / "recon_reporting.lua"
 JSON_LIB = REPO_ROOT / "resources" / "plugins" / "base" / "json.lua"
-AUDIO_DURATIONS = REPO_ROOT / "resources" / "plugins" / "base" / "recon_kicas_audio_durations.lua"
+AUDIO_DURATIONS = (
+    REPO_ROOT / "resources" / "plugins" / "base" / "recon_kicas_audio_durations.lua"
+)
 AUDIO_RUNTIME = REPO_ROOT / "resources" / "plugins" / "base" / "recon_kicas_audio.lua"
 
 SITE_A = "11111111-1111-1111-1111-111111111111"
@@ -50,7 +52,14 @@ def as_seq(value: Any) -> list[Any]:
 def harness_output() -> dict[str, Any]:
     lua = shutil.which("lua") or shutil.which("luajit")
     result = subprocess.run(
-        [str(lua), str(HARNESS), str(RUNTIME), str(JSON_LIB), str(AUDIO_DURATIONS), str(AUDIO_RUNTIME)],
+        [
+            str(lua),
+            str(HARNESS),
+            str(RUNTIME),
+            str(JSON_LIB),
+            str(AUDIO_DURATIONS),
+            str(AUDIO_RUNTIME),
+        ],
         capture_output=True,
         text=True,
         timeout=30,
@@ -128,7 +137,19 @@ def test_occupancy_loss_removes_menu_and_fires_hook(
         for callback in harness_output["callbacks"]
         if callback["group"] == 42
     ]
-    assert events == ["resumed", "report", "report", "abandoned", "resumed"]
+    # Every submitted report draws exactly one Warden radio response between
+    # the report callbacks.
+    assert events == [
+        "resumed",
+        "report",
+        "response",
+        "report",
+        "response",
+        "report",
+        "response",
+        "abandoned",
+        "resumed",
+    ]
 
 
 def test_rejoin_reoffers_only_unsubmitted_sites(harness_output: dict[str, Any]) -> None:
@@ -187,7 +208,9 @@ def test_report_submissions_fire_callback_per_site(
         for callback in harness_output["callbacks"]
         if callback["event"] == "report"
     )
-    assert report_sites == sorted([SITE_A, SITE_A, SITE_C, "77777777-7777-7777-7777-777777777777"])
+    assert report_sites == sorted(
+        [SITE_A, SITE_A, SITE_C, "77777777-7777-7777-7777-777777777777"]
+    )
 
 
 def test_grounded_flight_gets_no_prompt_or_menu(
@@ -199,24 +222,28 @@ def test_grounded_flight_gets_no_prompt_or_menu(
     assert phase0["removals"] == 0
 
 
-def test_distant_flight_does_not_receive_waypoint_prompt(harness_output: dict[str, Any]) -> None:
+def test_distant_flight_does_not_receive_waypoint_prompt(
+    harness_output: dict[str, Any],
+) -> None:
     phase2 = harness_output["phase2"]
-    # Message #1 is the site A submission acknowledgment; an identical poll
-    # while far from waypoint 2 must not add a prompt or churn the menu.
-    assert phase2["messages_after_repoll"] == 1
+    # Warden acknowledgments travel as radio exchanges, not HUD messages, so a
+    # distant flight must not see any message from the identical poll.
+    assert phase2["messages_after_repoll"] == 0
     assert as_seq(phase2["labels_after_repoll"]) == as_seq(phase2["labels"])
     assert phase2["removals_after_repoll"] == phase2["removals_after_prompt"]
     assert phase2["checkin_commands"] == 1
 
 
-def test_checkin_acks_once_for_every_player(harness_output: dict[str, Any]) -> None:
+def test_checkin_acks_once_per_flight_over_radio(
+    harness_output: dict[str, Any],
+) -> None:
     phase4 = harness_output["phase4"]
     # One shared command for the whole flight despite two occupied players.
     assert phase4["checkin_commands"] == 1
-    # One acknowledgment per occupied player, delivered per unit.
-    assert phase4["messages_after_checkin"] == phase4["messages_before_checkin"] + 2
-    assert "checked in" in phase4["ack_text"]
-    assert sorted(as_seq(phase4["ack_unit_ids"])) == [1, 2]
+    # The acknowledgment is one radio exchange of exactly two lines, not a
+    # per-player HUD message.
+    assert phase4["checkin_audio_lines"] == 2
+    assert phase4["messages_after_checkin"] == phase4["messages_before_checkin"]
     # Duplicate invocation (stale menu entry, double click) does nothing.
     assert phase4["messages_after_duplicate"] == phase4["messages_after_checkin"]
 
@@ -234,7 +261,9 @@ def test_reports_persist_only_for_submitted_sites(
     harness_output: dict[str, Any],
 ) -> None:
     reported = as_seq(harness_output["phase5"]["reported_sites"])
-    assert sorted(reported) == sorted([SITE_A, SITE_C, "77777777-7777-7777-7777-777777777777"])
+    assert sorted(reported) == sorted(
+        [SITE_A, SITE_C, "77777777-7777-7777-7777-777777777777"]
+    )
 
 
 def test_waypoint2_prompt_uses_exact_frequency_copy_and_f10_stays_available(
@@ -250,6 +279,9 @@ def test_waypoint2_prompt_uses_exact_frequency_copy_and_f10_stays_available(
     assert waypoint2["boundary_labels"] == ["Check in with Warden"]
     assert waypoint2["repeated_messages"] == 1
     assert waypoint2["checked_in_labels"] == []
+    # The prompt reaches only the flight's client slot, for the existing 20 s.
+    assert waypoint2["boundary_unit_id"] == waypoint2["prompt_player_unit_id"]
+    assert waypoint2["boundary_display_time"] == 20
 
 
 def test_root_persists_after_last_report_submitted_while_occupied(
@@ -270,12 +302,12 @@ def test_scheduler_repeats_polls_through_scheduling_path(
 ) -> None:
     phase6 = harness_output["phase6"]
     # The poll task registers through the native scheduler (due one interval
-    # after load) and fires once per interval: advancing three intervals runs
-    # three polls, and the poll's returned next-run time leaves the task
-    # scheduled for the next one.
+    # after load) and fires once per interval: advancing four intervals runs
+    # four polls — a fourth due without any duplicate notifications — and the
+    # poll's returned next-run time leaves the task scheduled onward.
     assert phase6["time"] == 110
-    assert phase6["poll_runs"] == 3
-    assert phase6["next_due"] == 140
+    assert phase6["poll_runs"] == 4
+    assert phase6["next_due"] == 150
     # Repeated polls never re-prompt or churn menus; occupied roots persist.
     assert phase6["messages"] == 0
     assert phase6["removals"] == 0

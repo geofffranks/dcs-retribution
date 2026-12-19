@@ -105,6 +105,20 @@ def test_disappeared_contact_survives_writer_debrief_and_intel(
     assert radar.health_fraction is None
 
 
+def test_idle_mission_without_metadata_writes_clean_state(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    # A mission generated without recon/KICAS metadata must leave the recon
+    # runtime idle: the feature installs nothing, while the base state writer
+    # keeps its load write and normal recurring cadence.
+    state = run_mission_end_writer(tmp_path_factory, "idle")
+    assert state["mission_ended"] is False
+    # An empty recon payload is deliberately omitted: no records, never
+    # fabricated history.
+    assert "recon_reporting" not in state
+    assert state["dead_events"] == []
+
+
 def test_written_state_reaches_debrief_and_persisted_intel(
     mission_end_state: dict[str, Any],
 ) -> None:

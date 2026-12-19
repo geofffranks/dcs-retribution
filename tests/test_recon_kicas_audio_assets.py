@@ -1,8 +1,10 @@
 """Decoded asset, manifest, packaging, and runtime-contract checks."""
+
 from __future__ import annotations
 import json
 from pathlib import Path
 import soundfile
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "resources/plugins/base"
 SOUND = PLUGIN / "SoundFiles"
@@ -20,7 +22,7 @@ def test_fragment_banks_have_stable_keys_and_runtime_contract() -> None:
     assert "function recon_kicas_audio.exchange" in lua
     assert "logical.text" in lua and "logical.total" in lua
     assert "index==1 and logical.text or nil" in lua
-    assert "type(duration) ~= \"number\"" in lua
+    assert 'type(duration) ~= "number"' in lua
     assert 'dofile("l10n/DEFAULT/recon_kicas_audio_durations.lua")' not in lua
     assert "recon_kicas_audio_durations" in lua
     assert "function recon_kicas_audio.report_lines" in lua
@@ -50,10 +52,14 @@ def test_package_resources_match_generated_assets_and_manifest() -> None:
 
 def test_generated_lua_duration_artifact_matches_json_manifest() -> None:
     import re
+
     manifest = json.loads((PLUGIN / "recon_kicas_audio_durations.json").read_text())
     lua = (PLUGIN / "recon_kicas_audio_durations.lua").read_text()
     assert "recon_kicas_audio_durations = {" in lua
-    entries = {match.group(2): float(match.group(3)) for match in re.finditer(r"\[(['\"])([^'\"]+)\1\] = ([0-9.]+),", lua)}
+    entries = {
+        match.group(2): float(match.group(3))
+        for match in re.finditer(r"\[(['\"])([^'\"]+)\1\] = ([0-9.]+),", lua)
+    }
     assert set(entries) == set(manifest)
     for key, value in entries.items():
         assert abs(value - manifest[key]) <= 1e-9
@@ -62,7 +68,13 @@ def test_generated_lua_duration_artifact_matches_json_manifest() -> None:
 def test_plugin_load_order_keeps_existing_shared_queue_owner() -> None:
     plugin = json.loads((PLUGIN / "plugin.json").read_text())
     work_orders = [order["file"] for order in plugin["scriptsWorkOrders"]]
-    assert work_orders.index("Moose.lua") < work_orders.index("recon_kicas_audio_durations.lua")
-    assert work_orders.index("recon_kicas_audio_durations.lua") < work_orders.index("recon_kicas_audio.lua")
-    assert work_orders.index("recon_kicas_audio.lua") < work_orders.index("recon_reporting.lua")
+    assert work_orders.index("Moose.lua") < work_orders.index(
+        "recon_kicas_audio_durations.lua"
+    )
+    assert work_orders.index("recon_kicas_audio_durations.lua") < work_orders.index(
+        "recon_kicas_audio.lua"
+    )
+    assert work_orders.index("recon_kicas_audio.lua") < work_orders.index(
+        "recon_reporting.lua"
+    )
     assert work_orders.index("recon_reporting.lua") < work_orders.index("kicas.lua")

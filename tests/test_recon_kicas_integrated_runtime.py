@@ -104,6 +104,7 @@ def generated_metadata_lua() -> str:
                     position=SimpleNamespace(x=4200, y=7300),
                 ),
             ],
+            cockpit_waypoint2=(4200, 7300),
         ),
     )
     generator = ReportingMetadataGenerator(MissionData(flights=[flight]), unit_map)
@@ -119,8 +120,9 @@ def test_generated_metadata_flows_through_reporting_and_kicas(tmp_path: Path) ->
         pytest.skip("no Lua interpreter available for the integrated stub harness")
     metadata_path = tmp_path / "generated_metadata.lua"
     metadata_path.write_text(generated_metadata_lua(), encoding="utf-8")
-    # The production path emits cockpit waypoint 2 coordinates for the runtime
-    # proximity prompt; flights with fewer than two waypoints omit these keys.
+    # The configurator emits cockpit waypoint 2 (the second flight-plan point)
+    # for the runtime proximity prompt; flights with fewer than two plan points
+    # carry None and the generated keys are omitted.
     metadata_text = metadata_path.read_text(encoding="utf-8")
     assert 'waypoint2X = "4200"' in metadata_text
     assert 'waypoint2Z = "7300"' in metadata_text

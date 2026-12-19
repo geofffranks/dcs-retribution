@@ -71,9 +71,8 @@
 -- after kicas.register_audio is defined below.
 
 if not dcsRetribution or type(dcsRetribution.ReconReporting) ~= "table" then
-    if mist and mist.Logger then
-        mist.Logger:new("DCSRetribution", "info"):info(
-            "Recon reporting metadata absent; KICAS clearance/attack feature idle this mission")
+    if logger and logger.info then
+        logger:info("Recon reporting metadata absent; KICAS clearance/attack feature idle this mission")
     end
     return
 end
@@ -195,6 +194,22 @@ local function player_name_of(unit)
         return name
     end
     return nil
+end
+
+-- Sends one HUD text to each occupied client slot through the native DCS
+-- trigger. MIST is no longer bundled; the texts and display durations are
+-- unchanged from the previous per-player messages.
+local function send_message_to_units(player_units, text, display_time)
+    if not (trigger and trigger.action and trigger.action.outTextForUnit) then
+        return
+    end
+    for _, unit_name in ipairs(player_units) do
+        local unit = unit_by_name(unit_name)
+        local unit_id = unit and unit.getID and unit:getID()
+        if unit_id then
+            pcall(trigger.action.outTextForUnit, unit_id, text, display_time, false)
+        end
+    end
 end
 
 -- Death evidence ---------------------------------------------------------------
@@ -325,30 +340,14 @@ local notify
 function kicas.reprimand(group_id)
     local flight = state._flights[group_id]
     if flight then
-        local player_units = flight_player_units(flight)
-        if #player_units > 0 and mist and mist.message and mist.message.add then
-            pcall(mist.message.add, {
-                text = "Your coalition forfeits all income for this turn.",
-                displayTime = 10,
-                msgFor = { units = player_units },
-            })
-        end
+        send_message_to_units(flight_player_units(flight),
+            "Your coalition forfeits all income for this turn.", 10)
     end
 end
 
 notify = function(flight, text, phrase)
     play_audio(phrase)
-    if not (mist and mist.message and mist.message.add) then
-        return
-    end
-    local player_units = flight_player_units(flight)
-    if #player_units > 0 then
-        pcall(mist.message.add, {
-            text = text,
-            displayTime = 10,
-            msgFor = { units = player_units },
-        })
-    end
+    send_message_to_units(flight_player_units(flight), text, 10)
 end
 
 -- Stable short site tag for menu labels (exact identity suffix, no guessing).
@@ -641,14 +640,8 @@ function kicas.on_safe_pressed(group_id, site_uuid)
     play_audio(first, second)
     -- SAFE is a player judgment recorded here; it must not touch any player's
     -- weapons or ROE, and it does not itself order an attack.
-    local player_units = flight_player_units(flight)
-    if #player_units > 0 and mist and mist.message and mist.message.add then
-        pcall(mist.message.add, {
-            text = "Attack commands are now available for this contact.",
-            displayTime = 10,
-            msgFor = { units = player_units },
-        })
-    end
+    send_message_to_units(flight_player_units(flight),
+        "Attack commands are now available for this contact.", 10)
     rebuild_flight_menu(flight)
 end
 
