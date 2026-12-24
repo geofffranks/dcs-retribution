@@ -15,14 +15,14 @@ if TYPE_CHECKING:
 
 
 #: Side length of the rectangular search area planned for Recon flights.
-RECON_SEARCH_AREA_SIZE = nautical_miles(100)
+RECON_SEARCH_AREA_SIZE = nautical_miles(50)
 
 #: Distance from the front line midpoint to the center of a Recon search area,
 #: along the bearing toward the opposing control point.
 RECON_SEARCH_AREA_OFFSET = nautical_miles(120)
 
 #: Side length of the rectangular search area planned for KICAS flights.
-KICAS_SEARCH_AREA_SIZE = nautical_miles(50)
+KICAS_SEARCH_AREA_SIZE = nautical_miles(30)
 
 #: Distance from the front line midpoint to the center of a KICAS search area,
 #: along the bearing toward the opposing control point.
@@ -140,10 +140,10 @@ class SearchArea(MissionTarget):
         self.width = width
         #: North-south extent of the rectangle.
         self.length = length
-        #: The search-area role this objective is planned for. The role picks
-        #: the box size (Recon 100 NM, KICAS 50 NM) and restricts which
-        #: mission types may target the area, so a 100 NM Recon box can never
-        #: be planned as a 50 NM KICAS box or vice versa.
+        #: The search-area role this objective is planned for. The role selects
+        #: the default size for new areas (Recon 50 NM, KICAS 30 NM) and
+        #: restricts which mission types may target the area. Existing areas
+        #: retain their persisted dimensions when loaded.
         self.role = role
         self._coalition = coalition
 
@@ -171,9 +171,9 @@ class SearchArea(MissionTarget):
 
     def mission_types(self, for_player: Player) -> Iterator[FlightType]:
         # Only the stored role may target this area. Both roles share this
-        # objective type, so restricting here is what keeps a 100 NM Recon
-        # box from accepting a KICAS flight (and vice versa) in every dialog
-        # that filters mission types through the target.
+        # objective type, so restricting here keeps a Recon box from accepting
+        # a KICAS flight (and vice versa) in every dialog that filters mission
+        # types through the target.
         yield self.role
 
     @property

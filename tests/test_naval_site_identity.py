@@ -56,6 +56,7 @@ def test_naval_report_identity_reaches_debrief_results_and_snapshot(
         theater_unit=SimpleNamespace(
             ground_object=SimpleNamespace(
                 id=SITE_A,
+                control_point=SimpleNamespace(captured=Player.RED),
                 is_friendly=lambda to_player: False,
                 position=Point(10.0, 20.0, cast(Any, None)),
             ),

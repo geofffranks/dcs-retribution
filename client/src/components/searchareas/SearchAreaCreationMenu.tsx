@@ -76,10 +76,10 @@ export default function SearchAreaCreationMenu() {
       aria-label="Create search area"
     >
       <button role="menuitem" onClick={() => void createSearchArea("Recon")}>
-        New Recon search area (100 &times; 100 NM)
+        New Recon search area (50 &times; 50 NM)
       </button>
       <button role="menuitem" onClick={() => void createSearchArea("KICAS")}>
-        New KICAS search area (50 &times; 50 NM)
+        New KICAS search area (30 &times; 30 NM)
       </button>
       <button role="menuitem" onClick={() => setAnchor(null)}>Cancel</button>
     </div>

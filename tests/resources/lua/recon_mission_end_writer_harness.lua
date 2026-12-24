@@ -37,6 +37,9 @@ local function unit(name, x)
     function value:getLife0() return self._life0 end
     function value:getPlayerName() return self._player end
     function value:inAir() return self._in_air end
+    function value:getController()
+        return { getDetectedTargets = function() return {} end }
+    end
     units[name] = value
     return value
 end
@@ -68,11 +71,21 @@ timer = {
     scheduleFunction = function() end,
 }
 local report_command
+local submenu_parents, submenu_labels = {}, {}
 missionCommands = {
-    addSubMenuForGroup = function(group, label) return "root-" .. group .. label end,
-    addCommandForGroup = function(group, label, _, callback)
+    addSubMenuForGroup = function(group, label, parent)
+        local token = "menu-" .. group .. "-" .. label
+        submenu_parents[token] = parent
+        submenu_labels[token] = label
+        return token
+    end,
+    addCommandForGroup = function(group, label, parent, callback)
         local command = { group = group, label = label, callback = callback }
-        if string.find(label, "Report contact", 1, true) then
+        local slot = submenu_labels[parent]
+        local root = slot and submenu_parents[parent]
+        if slot == "Recon 1-1" and root
+            and submenu_labels[root] == "Warden Intel"
+            and string.find(label, "Report nearest enemy units", 1, true) then
             report_command = command
         end
         return command

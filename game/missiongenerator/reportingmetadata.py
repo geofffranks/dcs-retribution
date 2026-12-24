@@ -146,7 +146,10 @@ class ReportingMetadataGenerator:
         for mapping in self.unit_map.theater_objects.values():
             theater_unit = mapping.theater_unit
             ground_object = theater_unit.ground_object
-            if ground_object.is_friendly(to_player=Player.BLUE):
+            if (
+                ground_object.control_point.captured.is_neutral
+                or ground_object.is_friendly(to_player=Player.BLUE)
+            ):
                 continue
             site = self.sites.get(ground_object.id)
             if site is None:
@@ -224,7 +227,7 @@ class ReportingMetadataGenerator:
             )
             for unit in flight_data.units
         ]
-        # Runtime selects the first occupied client in this serialized order;
+        # Runtime uses explicit per-client slot selection, not serialized order;
         # this value is only a fallback for metadata consumers without units.
         speaking_aircraft_callsign = aircraft_callsign(flight_data.units[0])
 
@@ -276,7 +279,9 @@ class ReportingMetadataGenerator:
         if self.frequency is not None:
             root.add_key_value("audioFrequency", str(self.frequency.mhz))
             if self.mission_data.warden_relay_unit_name:
-                root.add_key_value("audioUnitName", self.mission_data.warden_relay_unit_name)
+                root.add_key_value(
+                    "audioUnitName", self.mission_data.warden_relay_unit_name
+                )
 
         sites = root.add_item("Sites")
         for site in self.sites.values():
@@ -307,7 +312,10 @@ class ReportingMetadataGenerator:
             if flight.waypoint2_x is not None and flight.waypoint2_z is not None:
                 flight_item.add_key_value("waypoint2X", str(flight.waypoint2_x))
                 flight_item.add_key_value("waypoint2Z", str(flight.waypoint2_z))
-            if flight.search_center_x is not None and flight.search_center_z is not None:
+            if (
+                flight.search_center_x is not None
+                and flight.search_center_z is not None
+            ):
                 flight_item.add_key_value("searchCenterX", str(flight.search_center_x))
                 flight_item.add_key_value("searchCenterZ", str(flight.search_center_z))
             units_item = flight_item.add_item("units")

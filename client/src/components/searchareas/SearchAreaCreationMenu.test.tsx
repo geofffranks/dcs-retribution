@@ -36,8 +36,8 @@ describe("SearchAreaCreationMenu", () => {
 
     const menu = screen.getByRole("menu", { name: "Create search area" });
     expect(menu).toHaveStyle({ left: "120px", top: "90px" });
-    expect(screen.getByRole("menuitem", { name: /Recon.*100 × 100 NM/ })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: /KICAS.*50 × 50 NM/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Recon.*50 × 50 NM/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /KICAS.*30 × 30 NM/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("menuitem", { name: /Recon/ }));
     expect(mockCreatePackage).toHaveBeenCalledWith({

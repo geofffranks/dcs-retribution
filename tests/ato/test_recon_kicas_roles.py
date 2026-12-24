@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 TERRAIN: Terrain = Caucasus()
 
-HALF_BOX = nautical_miles(50).meters
+HALF_BOX = RECON_SEARCH_AREA_SIZE.meters / 2
 
 #: Clockwise-from-northeast corners of the test box centered on the origin.
 CORNER_NE = Point(HALF_BOX, HALF_BOX, TERRAIN)
@@ -453,6 +453,8 @@ def test_push_time_accounts_for_nav_detours() -> None:
 
 
 def test_kicas_geometry_is_smaller_and_closer_than_recon() -> None:
+    assert RECON_SEARCH_AREA_SIZE == nautical_miles(50)
+    assert KICAS_SEARCH_AREA_SIZE == nautical_miles(30)
     assert KICAS_SEARCH_AREA_SIZE < RECON_SEARCH_AREA_SIZE
     assert KICAS_SEARCH_AREA_OFFSET < nautical_miles(120)
 

@@ -13,8 +13,8 @@ from dcs.terrain import Caucasus, Terrain
 
 from game.ato import FlightType
 from game.missiongenerator.kneeboard import SearchAreaTaskPage
-from game.theater import SearchArea
-from game.utils import Distance, nautical_miles
+from game.theater import KICAS_SEARCH_AREA_SIZE, RECON_SEARCH_AREA_SIZE, SearchArea
+from game.utils import Distance
 
 TERRAIN: Terrain = Caucasus()
 
@@ -31,7 +31,7 @@ def _area(role: FlightType, size: Distance) -> SearchArea:
 
 
 def test_boundary_rows_locate_center_and_corners() -> None:
-    area = _area(FlightType.KICAS, nautical_miles(50))
+    area = _area(FlightType.KICAS, KICAS_SEARCH_AREA_SIZE)
     rows = SearchAreaTaskPage._boundary_rows(area)
     assert [row[0] for row in rows] == [
         "Center",
@@ -48,10 +48,10 @@ def test_boundary_rows_locate_center_and_corners() -> None:
 
 def test_boundary_rows_report_box_size_by_role() -> None:
     recon = SearchAreaTaskPage._boundary_rows(
-        _area(FlightType.RECON, nautical_miles(100))
+        _area(FlightType.RECON, RECON_SEARCH_AREA_SIZE)
     )
-    assert recon[-1] == ["Box size", "100 NM x 100 NM"]
+    assert recon[-1] == ["Box size", "50 NM x 50 NM"]
     kicas = SearchAreaTaskPage._boundary_rows(
-        _area(FlightType.KICAS, nautical_miles(50))
+        _area(FlightType.KICAS, KICAS_SEARCH_AREA_SIZE)
     )
-    assert kicas[-1] == ["Box size", "50 NM x 50 NM"]
+    assert kicas[-1] == ["Box size", "30 NM x 30 NM"]

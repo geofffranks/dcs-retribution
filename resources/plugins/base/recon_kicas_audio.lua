@@ -64,7 +64,9 @@ function recon_kicas_audio.configure(frequency_mhz, sender_unit_name)
     if type(frequency_mhz) ~= "number" or type(sender_unit_name) ~= "string" or sender_unit_name == "" or type(RADIOQUEUE) ~= "table" or not durations_are_valid() then return false end
     local queue = RADIOQUEUE:New(frequency_mhz, radio.modulation.AM, "Warden")
     if not queue or type(queue.SetSenderUnitName) ~= "function" then return false end
-    queue:SetSenderUnitName(sender_unit_name); queue:Start(1, 0.25)
+    -- Use a 10 ms polling interval so completed fragments do not incur the
+    -- former 250 ms scheduling gap. Durations remain exact decoded clip lengths.
+    queue:SetSenderUnitName(sender_unit_name); queue:Start(1, 0.01)
     recon_kicas_audio._queue, recon_kicas_audio._frequency_mhz, recon_kicas_audio._sender_unit_name = queue, frequency_mhz, sender_unit_name
     return true
 end
