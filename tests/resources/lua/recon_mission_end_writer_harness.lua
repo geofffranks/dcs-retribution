@@ -36,7 +36,11 @@ local function unit(name, x)
     function value:getLife() return self._life end
     function value:getLife0() return self._life0 end
     function value:getPlayerName() return self._player end
+    function value:getID() return self._id or 1 end
     function value:inAir() return self._in_air end
+    function value:getController()
+        return { getDetectedTargets = function() return {} end }
+    end
     units[name] = value
     return value
 end
@@ -81,30 +85,33 @@ TIMER = {
         }
     end,
 }
-
--- Fire the most recently armed state-timer callback, as DCS does when the
--- scheduled time arrives. The production cadence constant is 15 seconds, and
--- every run must re-arm the next tick itself.
 local function fire_timer_tick()
     local pending = armed_timers[#armed_timers]
     assert(pending ~= nil, "the state timer must stay armed")
     pending.callback()
     local rearmed = armed_timers[#armed_timers]
     assert(rearmed ~= nil and rearmed ~= pending and rearmed.delay == 15,
-        "the state timer must re-arm itself at the 15 s cadence, got: "
-            .. tostring(rearmed and rearmed.delay))
+        "the state timer must re-arm itself at the 15 s cadence")
 end
 local report_command
 local menu_adds = 0
+local submenu_parents, submenu_labels = {}, {}
 missionCommands = {
-    addSubMenuForGroup = function(group, label)
+    addSubMenuForGroup = function(group, label, parent)
         menu_adds = menu_adds + 1
-        return "root-" .. group .. label
+        local token = "menu-" .. group .. "-" .. label .. "-" .. tostring(parent or "root")
+        submenu_parents[token] = parent
+        submenu_labels[token] = label
+        return token
     end,
-    addCommandForGroup = function(group, label, _, callback)
+    addCommandForGroup = function(group, label, parent, callback)
         menu_adds = menu_adds + 1
         local command = { group = group, label = label, callback = callback }
-        if string.find(label, "Report contact", 1, true) then
+        local slot = submenu_labels[parent]
+        local root = slot and submenu_parents[parent]
+        if slot and string.find(slot, "Recon 1%-1", 1, false) and root
+            and submenu_labels[root] == "Warden Intel"
+            and string.find(label, "Report nearest enemy units", 1, true) then
             report_command = command
         end
         return command
@@ -112,14 +119,16 @@ missionCommands = {
     removeItemForGroup = function() end,
 }
 local runtime_logs = {}
-env = {
+_G.env = {
     info = function(message) runtime_logs[#runtime_logs + 1] = message end,
+    warning = function(message) runtime_logs[#runtime_logs + 1] = message end,
+    error = function(message) runtime_logs[#runtime_logs + 1] = message end,
 }
+trigger = { action = { outTextForUnit = function() end } }
 
 crash_events, dead_events, unit_lost_events, kill_events = {}, {}, {}, {}
 mission_ended = false
 if arg[5] == "idle" then
-    -- No ReconReporting metadata: the recon feature must idle this mission.
     dcsRetribution = { installPath = output_dir }
 else
 dcsRetribution = {
@@ -144,14 +153,10 @@ dcsRetribution = {
 }
 end
 
--- Load reporting first, then the real base script and its existing writer.
-dofile(reporting_path)
+-- Match plugin.json: the base logger and initial state write load first.
 dofile(base_path)
+dofile(reporting_path)
 
--- Immediately after the load-time write the state is clean: a tick of the
--- registered state timer must not rewrite unchanged state. Reporting polls
--- and submissions legitimately re-dirty the state later, so this is the only
--- clean window.
 local state_writes = 0
 local native_write_state = write_state
 write_state = function()
@@ -162,20 +167,15 @@ fire_timer_tick()
 assert(state_writes == 0, "a clean tick must not rewrite unchanged state")
 
 if arg[5] == "idle" then
-    -- Without ReconReporting metadata the recon feature idles this mission:
-    -- nothing installs and no F10 entry is ever created, while the base
-    -- state writer keeps its load write and normal cadence.
     assert(recon_reporting == nil, "recon reporting must stay idle without metadata")
     assert(menu_adds == 0, "idle missions must not create any F10 entries")
     local idle_file = assert(native_open(output_dir .. "/state.json", "r"))
     local idle_text = idle_file:read("*a")
     idle_file:close()
-    assert(json:decode(idle_text).mission_ended == false,
-        "the idle mission must still write valid state")
+    assert(json:decode(idle_text).mission_ended == false)
     print(idle_text)
     return
 end
-
 assert(type(recon_reporting) == "table", "reporting runtime did not load")
 
 local function send(event)
@@ -212,24 +212,16 @@ send({
     },
 })
 
--- The DEAD event only marks the state dirty; the next tick writes it exactly
--- once, while the mission is still running.
+-- The DEAD event only marks state dirty; the next recurring tick writes once.
 fire_timer_tick()
-assert(state_writes == 1,
-    "the tick after a non-terminal event must write exactly once, got: "
-        .. tostring(state_writes))
+assert(state_writes == 1, "the tick after a non-terminal event must write exactly once")
 local midflight_file = assert(native_open(output_dir .. "/state.json", "r"))
 local midflight_text = midflight_file:read("*a")
 midflight_file:close()
-assert(json:decode(midflight_text).mission_ended == false,
-    "the recurring write must record mission_ended as false")
+assert(json:decode(midflight_text).mission_ended == false)
 
 -- Exercise the actual base event-handler-to-write_state path synchronously.
 send({ id = world.event.S_EVENT_MISSION_END })
-
--- The mission-end handler writes synchronously, so the ledger is now two
--- writes; a further tick on the ended mission must stay clean before the
--- final state is read below.
 fire_timer_tick()
 assert(state_writes == 2, "the post-mission-end tick must not rewrite clean state")
 local state_file = assert(native_open(output_dir .. "/state.json", "r"))

@@ -28,6 +28,16 @@ HARNESS = (
 )
 REPORTING = REPO_ROOT / "resources" / "plugins" / "base" / "recon_reporting.lua"
 KICAS = REPO_ROOT / "resources" / "plugins" / "base" / "kicas.lua"
+INTERPRETERS = [
+    interpreter
+    for name in ("lua", "luajit")
+    if (interpreter := shutil.which(name)) is not None
+]
+
+pytestmark = pytest.mark.skipif(
+    not INTERPRETERS,
+    reason="no Lua interpreter available for the integrated stub harness",
+)
 
 
 def generated_metadata_lua() -> str:
@@ -39,6 +49,7 @@ def generated_metadata_lua() -> str:
         return SimpleNamespace(
             id=uuid,
             position=SimpleNamespace(x=x, y=y),
+            control_point=SimpleNamespace(captured=Player.RED),
             is_friendly=lambda to_player: False,
         )
 
@@ -114,10 +125,59 @@ def generated_metadata_lua() -> str:
     return lua_data.create_operations_lua()
 
 
-def test_generated_metadata_flows_through_reporting_and_kicas(tmp_path: Path) -> None:
-    lua = shutil.which("lua") or shutil.which("luajit")
-    if lua is None:
-        pytest.skip("no Lua interpreter available for the integrated stub harness")
+def test_generated_metadata_excludes_friendly_and_neutral_threats() -> None:
+    unit_map = UnitMap()
+    site_ids = {
+        Player.BLUE: UUID("33333333-3333-3333-3333-333333333333"),
+        Player.NEUTRAL: UUID("44444444-4444-4444-4444-444444444444"),
+        Player.RED: UUID("55555555-5555-5555-5555-555555555555"),
+    }
+    threat_classes = (UnitClass.AAA, UnitClass.SHORAD, UnitClass.TANK)
+    names_by_owner: dict[Player, list[str]] = {owner: [] for owner in site_ids}
+    for owner, site_id in site_ids.items():
+        site = SimpleNamespace(
+            id=site_id,
+            position=SimpleNamespace(x=1000, y=1000),
+            control_point=SimpleNamespace(captured=owner),
+            is_friendly=lambda to_player, current=owner: current == to_player,
+        )
+        for index, unit_class in enumerate(threat_classes, start=1):
+            name = f"{owner.value} {unit_class.value}"
+            names_by_owner[owner].append(name)
+            theater_unit = cast(
+                TheaterUnit,
+                SimpleNamespace(
+                    ground_object=site,
+                    unit_type=SimpleNamespace(unit_class=unit_class),
+                    id=index,
+                    type=SimpleNamespace(id=f"{owner.value}-{unit_class.value}"),
+                    is_anti_air=unit_class in {UnitClass.AAA, UnitClass.SHORAD},
+                ),
+            )
+            unit_map.theater_objects[name] = TheaterUnitMapping(
+                theater_unit, cast(Unit, SimpleNamespace(name=name, id=index))
+            )
+
+    generator = ReportingMetadataGenerator(MissionData(flights=[]), unit_map)
+    generator.generate()
+    lua_data = LuaData("dcsRetribution")
+    generator.add_to(lua_data)
+    metadata_lua = lua_data.create_operations_lua()
+
+    assert set(generator.sites) == {site_ids[Player.RED]}
+    hostile_units = generator.sites[site_ids[Player.RED]].units
+    assert {unit.category for unit in hostile_units} == {"aaa", "sam", "armor"}
+    for owner, names in names_by_owner.items():
+        for name in names:
+            assert (name in metadata_lua) == (owner == Player.RED)
+
+
+@pytest.mark.parametrize(
+    "interpreter", INTERPRETERS, ids=lambda value: Path(value).name
+)
+def test_generated_metadata_flows_through_reporting_and_kicas(
+    tmp_path: Path, interpreter: str
+) -> None:
     metadata_path = tmp_path / "generated_metadata.lua"
     metadata_path.write_text(generated_metadata_lua(), encoding="utf-8")
     # The configurator emits cockpit waypoint 2 (the second flight-plan point)
@@ -127,7 +187,7 @@ def test_generated_metadata_flows_through_reporting_and_kicas(tmp_path: Path) ->
     assert 'waypoint2X = "4200"' in metadata_text
     assert 'waypoint2Z = "7300"' in metadata_text
     result = subprocess.run(
-        [lua, str(HARNESS), str(metadata_path), str(REPORTING), str(KICAS)],
+        [interpreter, str(HARNESS), str(metadata_path), str(REPORTING), str(KICAS)],
         capture_output=True,
         text=True,
         timeout=30,

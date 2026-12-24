@@ -24,6 +24,7 @@ def metadata_lua(flight_type: FlightType) -> str:
     site = SimpleNamespace(
         id=UUID("11111111-1111-1111-1111-111111111111"),
         position=SimpleNamespace(x=1000, y=1000),
+        control_point=SimpleNamespace(captured=Player.RED),
         is_friendly=lambda to_player: False,
     )
     theater_unit = cast(

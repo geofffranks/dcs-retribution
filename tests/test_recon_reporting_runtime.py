@@ -1,13 +1,10 @@
-"""Runtime tests for the Recon/KICAS reporting Lua script (tk dr-vcrn).
+"""Validate per-client Recon behavior and serialized export compatibility.
 
-Drives resources/plugins/base/recon_reporting.lua against a stub DCS
-environment (tests/resources/lua/recon_reporting_harness.lua) covering all
-three spotting rules, per-flight menus, explicit submission and dedup,
-occupancy loss/rejoin, and the finalize payload. The payload is serialized by
-the bundled json.lua exactly as the state writer does, then asserted here.
-
-Skipped when no Lua interpreter is available; the stub harness asserts the
-mission-flow invariants in Lua and this module asserts the payload shapes.
+The Lua harness exercises client isolation, deterministic menus and clustering,
+stale-offer rejection, cross-site reports, submission lifecycle and health
+refreshes, occupancy changes, check-in prompts, and finalization. These tests
+assert the payload emitted through the bundled JSON encoder under both
+supported Lua interpreters.
 """
 
 import json
@@ -22,294 +19,205 @@ REPO_ROOT = Path(__file__).parents[1]
 HARNESS = REPO_ROOT / "tests" / "resources" / "lua" / "recon_reporting_harness.lua"
 RUNTIME = REPO_ROOT / "resources" / "plugins" / "base" / "recon_reporting.lua"
 JSON_LIB = REPO_ROOT / "resources" / "plugins" / "base" / "json.lua"
-AUDIO_DURATIONS = (
-    REPO_ROOT / "resources" / "plugins" / "base" / "recon_kicas_audio_durations.lua"
-)
-AUDIO_RUNTIME = REPO_ROOT / "resources" / "plugins" / "base" / "recon_kicas_audio.lua"
-
-SITE_A = "11111111-1111-1111-1111-111111111111"
-SITE_B = "22222222-2222-2222-2222-222222222222"
-SITE_C = "33333333-3333-3333-3333-333333333333"
-SITE_D = "44444444-4444-4444-4444-444444444444"
+INTERPRETERS = [
+    interpreter
+    for name in ("lua", "luajit")
+    if (interpreter := shutil.which(name)) is not None
+]
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("lua") is None and shutil.which("luajit") is None,
+    not INTERPRETERS,
     reason="no Lua interpreter available for the stub harness",
 )
 
 
-def as_seq(value: Any) -> list[Any]:
-    """Normalize a decoded JSON value that may be an array or an empty-table
-    object (the bundled json.lua encodes empty Lua tables as {})."""
-    if value is None:
-        return []
-    if isinstance(value, dict):
-        return list(value.values())
-    return list(value)
-
-
-@pytest.fixture(scope="module")
-def harness_output() -> dict[str, Any]:
-    lua = shutil.which("lua") or shutil.which("luajit")
+@pytest.fixture(
+    scope="module",
+    params=INTERPRETERS,
+    ids=lambda value: Path(value).name,
+)
+def harness_output(request: pytest.FixtureRequest) -> dict[str, Any]:
     result = subprocess.run(
-        [
-            str(lua),
-            str(HARNESS),
-            str(RUNTIME),
-            str(JSON_LIB),
-            str(AUDIO_DURATIONS),
-            str(AUDIO_RUNTIME),
-        ],
+        [request.param, str(HARNESS), str(RUNTIME), str(JSON_LIB)],
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
     )
-    if result.returncode != 0:
-        raise AssertionError(
-            "Lua harness failed:\n" f"stdout: {result.stdout}\nstderr: {result.stderr}"
-        )
+    assert (
+        result.returncode == 0
+    ), f"Recon Lua harness failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def test_schedule_registered_with_10s_tick(harness_output: dict[str, Any]) -> None:
-    assert harness_output["phase1"]["scheduled"] == 1
-
-
-def test_visual_report_payload(harness_output: dict[str, Any]) -> None:
-    export = harness_output["phase1"]["export"]
-    reports = as_seq(export["reports"])
-    assert len(reports) == 1
-    report = reports[0]
-    assert report["site"] == SITE_A
-    assert report["x"] == 1000
-    assert report["z"] == 2000
-    assert report["flights"] == ["Recon 1"]
-    units = {unit["name"]: unit for unit in report["units"]}
-    assert set(units) == {"SAM radar A", "SAM launcher A"}
-    # Visual rule identifies: at least one unit carries its exact type.
-    types = {unit["type"] for unit in units.values()}
-    assert "SA-10" in types or "SA-10 TEL" in types
-    # Every unit was visually identified in this poll; do not invent an
-    # unknown unit when the runtime has exact visual knowledge.
-    assert types == {"SA-10", "SA-10 TEL"}
-    # Health is sampled from live units only, normalized [0, 1].
-    assert units["SAM radar A"]["alive"] is True
-    assert units["SAM radar A"]["health"] == 1.0
-    assert units["SAM launcher A"]["type"] == "SA-10 TEL"
-    assert "alive" not in units["SAM launcher A"]
-    assert "health" not in units["SAM launcher A"]
-
-    # Submitted Site A is removed and not re-offered; the shared check-in
-    # command and the never-submitted Site B report remain.
-    remaining = as_seq(harness_output["phase1"]["labels_after_resubmit_poll"])
-    assert remaining == ["Check in with Warden", "Report contact: SA-8"]
-    assert harness_output["phase1"]["checkin_commands"] == 1
-
-
-def test_radar_and_ai_reports_payload(harness_output: dict[str, Any]) -> None:
-    export = harness_output["phase2"]["export"]
-    reports = {report["site"]: report for report in as_seq(export["reports"])}
-    assert set(reports) == {SITE_A, SITE_C, "77777777-7777-7777-7777-777777777777"}
-
-    # Radar detection identifies Site B but the harness deliberately leaves it
-    # unsubmitted; it must not appear in the exported report ledger.
-    assert "Report contact: SA-8" in harness_output["phase2"]["labels"]
-
-    # The first AI observation is unidentified; the later visual observation
-    # identifies the same unit before submission.
-    site_c_units = reports[SITE_C]["units"]
-    assert [unit["name"] for unit in site_c_units] == ["AAA C"]
-    assert site_c_units[0]["type"] == "ZSU-23-4"
-    assert site_c_units[0]["alive"] is True
-
-
-def test_occupancy_loss_removes_menu_and_fires_hook(
+def test_cross_site_cluster_preserves_site_report_schema(
     harness_output: dict[str, Any],
 ) -> None:
-    phase3 = harness_output["phase3"]
-    assert phase3["root_removed"] is True
-    assert as_seq(phase3["labels"]) == []
-    # Later phases occupy further flights (Recon 2-6), so assert the flight-42
-    # sequence against this flight's own callbacks.
-    events = [
-        callback["event"]
-        for callback in harness_output["callbacks"]
-        if callback["group"] == 42
+    assert harness_output["ok"] is True
+    export = harness_output["cross_site"]
+    reports = export["reports"]
+    assert [report["site"] for report in reports] == ["site-a", "site-b"]
+    assert all(report["flights"] == ["Recon 1"] for report in reports)
+    assert [[unit["name"] for unit in report["units"]] for report in reports] == [
+        ["Alpha", "Beta"],
+        ["Cross"],
     ]
-    # Every submitted report draws exactly one Warden radio response between
-    # the report callbacks.
-    assert events == [
-        "resumed",
-        "report",
-        "response",
-        "report",
-        "response",
-        "report",
-        "response",
-        "abandoned",
-        "resumed",
-    ]
+    assert reports[0]["units"][0]["health"] == pytest.approx(0.5)
+    assert export["targeted_sorties"] in ([], {})
 
 
-def test_rejoin_reoffers_only_unsubmitted_sites(harness_output: dict[str, Any]) -> None:
-    labels = as_seq(harness_output["phase4"]["labels"])
-    assert labels == ["Check in with Warden", "Report contact: SA-8"]
-    # Checking in removes the shared command; the site B report stays.
-    after_checkin = as_seq(harness_output["phase4"]["labels_after_checkin"])
-    assert after_checkin == ["Report contact: SA-8"]
+def test_moved_aircraft_rejects_stale_offer_and_reclusters(
+    harness_output: dict[str, Any],
+) -> None:
+    movement = harness_output["movement"]
+    assert movement["stale_rejected"] is True
+    assert movement["old_seed"] == "Alpha"
+    assert movement["new_seed"] == "Beta"
+    assert movement["generation_increased"] is True
+    assert movement["submitted"] == ["Beta", "Cross"]
 
 
-def test_final_payload_and_targeted_sortie(harness_output: dict[str, Any]) -> None:
-    export = harness_output["phase5"]["export"]
-    reports = {report["site"]: report for report in as_seq(export["reports"])}
+def test_static_contact_lookup_and_lifecycle(harness_output: dict[str, Any]) -> None:
+    static = harness_output["static"]
+    assert static["detected"] is True
+    assert static["reported"] is True
+    assert static["alive"] is True
+    assert "health" not in static
 
-    # Finalize re-snapshot: the launcher died after the original submission.
-    units_a = {unit["name"]: unit for unit in reports[SITE_A]["units"]}
-    assert units_a["SAM launcher A"]["alive"] is False
-    assert "health" not in units_a["SAM launcher A"]
-    assert units_a["SAM radar A"]["alive"] is True
 
-    sorties = as_seq(export["targeted_sorties"])
-    sorties_by_group = {sortie["group"]: sortie for sortie in as_seq(sorties)}
-    assert set(sorties_by_group) == {
-        "Recon 1",
-        "Flown landed",
-        "Airstart",
-        "AI only air",
+def test_finalization_preserves_targeted_sortie_and_unknowns(
+    harness_output: dict[str, Any],
+) -> None:
+    export = harness_output["final"]
+    assert export["reports"] in ([], {})
+    sorties = export["targeted_sorties"]
+    assert len(sorties) == 1
+    sortie = sorties[0]
+    assert sortie["group"] == "Recon 1"
+    assert sortie["site"] == "site-a"
+    units = {unit["name"]: unit for unit in sortie["units"]}
+    assert set(units) == {"Alpha", "Beta", "Chain", "Far", "Never Seen", "Static SAM"}
+    assert units["Alpha"]["type"] == "SA-8"
+    assert units["Beta"]["type"] == "ZSU"
+    assert units["Far"]["type"] == "unknown"
+    assert units["Never Seen"]["type"] == "unknown"
+
+
+def test_targeted_sortie_participation_matrix(harness_output: dict[str, Any]) -> None:
+    export = harness_output["participation"]
+    sorties = {sortie["group"]: sortie["site"] for sortie in export["targeted_sorties"]}
+    assert sorties == {
+        "Flown landed": "site-a",
+        "Airstart": "site-b",
+        "AI only air": "site-a",
     }
-    sortie = sorties_by_group["Recon 1"]
-    assert sortie["site"] == SITE_A
-    assert sortie["x"] == 1000
-    assert sortie["z"] == 2000
-    sortie_units = {unit["name"]: unit for unit in sortie["units"]}
-    assert sortie_units["SAM launcher A"]["alive"] is False
-    assert sortie_units["SAM radar A"]["alive"] is True
-    # Parked AI, occupied-but-parked, and ground-loss-only groups do not prove
-    # the targeted sortie executed. A takeoff or airstart plus a human slot does.
-    assert (
-        sorties_by_group["Flown landed"]["site"]
-        == "44444444-4444-4444-4444-444444444444"
+    assert export["reports"] in ([], {})
+
+
+def test_submitted_state_lifecycle_and_same_site_aggregation(
+    harness_output: dict[str, Any],
+) -> None:
+    lifecycle = harness_output["lifecycle"]
+    assert lifecycle["callback_sites"] == ["site-a", "site-a"]
+    assert lifecycle["responses"] == 2
+
+    initial_report = lifecycle["initial"]["reports"][0]
+    assert initial_report["site"] == "site-a"
+    assert initial_report["x"] == 1000
+    assert initial_report["z"] == 2000
+    assert initial_report["time"] == 100
+    assert initial_report["flights"] == ["Recon 1", "Recon 2"]
+    assert {unit["name"]: unit["type"] for unit in initial_report["units"]} == {
+        "Alpha": "SA-8",
+        "Beta": "ZSU",
+    }
+
+    assert lifecycle["rejoin_report_offer"] is False
+    assert lifecycle["stale_callback_delta"] == 0
+    assert lifecycle["refresh_dirty"] is True
+    assert lifecycle["menu_churn"] == 0
+    refreshed_report = lifecycle["refreshed"]["reports"][0]
+    refreshed_units = {unit["name"]: unit for unit in refreshed_report["units"]}
+    assert refreshed_units["Alpha"]["health"] == pytest.approx(0.25)
+
+    final_report = lifecycle["final"]["reports"][0]
+    final_units = {unit["name"]: unit for unit in final_report["units"]}
+    assert final_report["time"] == 100
+    assert final_units["Alpha"]["health"] == pytest.approx(0.25)
+    assert final_units["Beta"]["alive"] is False
+    assert "health" not in final_units["Beta"]
+    assert lifecycle["responses"] == 2
+    assert [sortie["group"] for sortie in lifecycle["final"]["targeted_sorties"]] == [
+        "Recon 1"
+    ]
+
+
+def test_report_wire_content_and_response_locations(
+    harness_output: dict[str, Any],
+) -> None:
+    unknown = harness_output["wire_unknown"]
+    unknown_report = unknown["export"]["reports"][0]
+    assert unknown_report["site"] == "site-b"
+    assert unknown_report["x"] == 9000
+    assert unknown_report["z"] == 8000
+    assert unknown_report["time"] == 100
+    assert [(unit["name"], unit["type"]) for unit in unknown_report["units"]] == [
+        ("Cross", "unknown")
+    ]
+    assert unknown["response"]["line"] == "Warden – Red One – Contact Cross at AB04."
+    assert unknown["response"]["reply"] == "Red One – Warden – Report received."
+    assert unknown["response"]["unit"] == "Pilot One"
+
+    upgraded = harness_output["wire_upgraded"]
+    assert upgraded["identified_before_visual"] is False
+    assert upgraded["identified_after_visual"] is True
+    upgraded_report = upgraded["export"]["reports"][0]
+    assert upgraded_report["site"] == "site-a"
+    assert upgraded_report["x"] == 1000
+    assert upgraded_report["z"] == 2000
+    assert upgraded_report["time"] == 110
+    assert {unit["name"]: unit["type"] for unit in upgraded_report["units"]} == {
+        "Alpha": "SA-8",
+        "Beta": "ZSU",
+    }
+    assert upgraded["response"]["line"] == "Warden – Red One – Contact Alpha at CZ43."
+    assert upgraded["response"]["unit"] == "Pilot One"
+
+
+def test_checkin_duplicate_suppression_and_empty_root_persistence(
+    harness_output: dict[str, Any],
+) -> None:
+    checkin = harness_output["checkin"]
+    assert checkin["audio_delta"] == 1
+    assert checkin["duplicate_audio_delta"] == 0
+    assert checkin["hud_after_checkin"] == checkin["hud_after_prompt"]
+    assert checkin["duplicate_hud_delta"] == 0
+    assert checkin["labels_after_checkin"] == ["Report nearest enemy units (2)"]
+    assert checkin["labels_after_submit"] in ([], {})
+    assert all(
+        checkin[key]
+        for key in (
+            "root_after_contacts",
+            "root_after_checkin",
+            "root_after_submit",
+            "root_after_repoll",
+        )
     )
-    assert (
-        sorties_by_group["Airstart"]["site"] == "55555555-5555-5555-5555-555555555555"
-    )
-    assert sorties_by_group["AI only air"]["site"] == SITE_D
+    assert checkin["poll_churn"] == 0
 
 
-def test_report_submissions_fire_callback_per_site(
+def test_waypoint_prompt_boundary_copy_duration_and_f10(
     harness_output: dict[str, Any],
 ) -> None:
-    # Recon 5 checks in on early contact and later submits its own site A
-    # observation, so site A is reported twice (once per flight); site B stays
-    # unreported on purpose.
-    report_sites = sorted(
-        callback["site"]
-        for callback in harness_output["callbacks"]
-        if callback["event"] == "report"
-    )
-    assert report_sites == sorted(
-        [SITE_A, SITE_A, SITE_C, "77777777-7777-7777-7777-777777777777"]
-    )
-
-
-def test_grounded_flight_gets_no_prompt_or_menu(
-    harness_output: dict[str, Any],
-) -> None:
-    phase0 = harness_output["phase0"]
-    assert phase0["messages"] == 0
-    assert as_seq(phase0["labels"]) == []
-    assert phase0["removals"] == 0
-
-
-def test_distant_flight_does_not_receive_waypoint_prompt(
-    harness_output: dict[str, Any],
-) -> None:
-    phase2 = harness_output["phase2"]
-    # Warden acknowledgments travel as radio exchanges, not HUD messages, so a
-    # distant flight must not see any message from the identical poll.
-    assert phase2["messages_after_repoll"] == 0
-    assert as_seq(phase2["labels_after_repoll"]) == as_seq(phase2["labels"])
-    assert phase2["removals_after_repoll"] == phase2["removals_after_prompt"]
-    assert phase2["checkin_commands"] == 1
-
-
-def test_checkin_acks_once_per_flight_over_radio(
-    harness_output: dict[str, Any],
-) -> None:
-    phase4 = harness_output["phase4"]
-    # One shared command for the whole flight despite two occupied players.
-    assert phase4["checkin_commands"] == 1
-    # The acknowledgment is one radio exchange of exactly two lines, not a
-    # per-player HUD message.
-    assert phase4["checkin_audio_lines"] == 2
-    assert phase4["messages_after_checkin"] == phase4["messages_before_checkin"]
-    # Duplicate invocation (stale menu entry, double click) does nothing.
-    assert phase4["messages_after_duplicate"] == phase4["messages_after_checkin"]
-
-
-def test_unchanged_polls_never_rebuild_flight_menu(
-    harness_output: dict[str, Any],
-) -> None:
-    phase1 = harness_output["phase1"]
-    assert phase1["removals_after_resubmit_poll"] == phase1["removals_after_submit"]
-    phase4 = harness_output["phase4"]
-    assert phase4["removals_after_unchanged_poll"] == phase4["removals_after_checkin"]
-
-
-def test_reports_persist_only_for_submitted_sites(
-    harness_output: dict[str, Any],
-) -> None:
-    reported = as_seq(harness_output["phase5"]["reported_sites"])
-    assert sorted(reported) == sorted(
-        [SITE_A, SITE_C, "77777777-7777-7777-7777-777777777777"]
-    )
-
-
-def test_waypoint2_prompt_uses_exact_frequency_copy_and_f10_stays_available(
-    harness_output: dict[str, Any],
-) -> None:
-    waypoint2 = harness_output["waypoint2"]
-    assert waypoint2["outside_messages"] == 0
-    assert waypoint2["boundary_messages"] == 1
-    assert waypoint2["boundary_text"] == (
+    waypoint = harness_output["waypoint"]
+    assert waypoint["outside_messages"] == 0
+    assert waypoint["boundary_messages"] == 1
+    assert waypoint["repeated_messages"] == 1
+    assert waypoint["boundary_text"] == (
         "Tune your radio to Warden on 251 MHz AM. To check in, select "
-        "F10 → Warden Intel → Check in with Warden."
+        "F10 → Warden Intel → Red One (Pilot One) → Check in with Warden."
     )
-    assert waypoint2["boundary_labels"] == ["Check in with Warden"]
-    assert waypoint2["repeated_messages"] == 1
-    assert waypoint2["checked_in_labels"] == []
-    # The prompt reaches only the flight's client slot, for the existing 20 s.
-    assert waypoint2["boundary_unit_id"] == waypoint2["prompt_player_unit_id"]
-    assert waypoint2["boundary_display_time"] == 20
-
-
-def test_root_persists_after_last_report_submitted_while_occupied(
-    harness_output: dict[str, Any],
-) -> None:
-    phase4d = harness_output["phase4d"]
-    assert phase4d["root_after_contacts"] is True
-    assert phase4d["root_after_checkin"] is True
-    assert phase4d["root_after_submit"] is True
-    assert phase4d["root_after_repoll"] is True
-    # The last command disappears (menu empty) while the root itself stays.
-    assert as_seq(phase4d["labels_after_submit"]) == []
-    assert phase4d["removals_after_repoll"] == phase4d["removals_after_submit"]
-
-
-def test_scheduler_repeats_polls_through_scheduling_path(
-    harness_output: dict[str, Any],
-) -> None:
-    phase6 = harness_output["phase6"]
-    # The poll task registers through the native scheduler (due one interval
-    # after load) and fires once per interval: advancing four intervals runs
-    # four polls — a fourth due without any duplicate notifications — and the
-    # poll's returned next-run time leaves the task scheduled onward.
-    assert phase6["time"] == 110
-    assert phase6["poll_runs"] == 4
-    assert phase6["next_due"] == 150
-    # Repeated polls never re-prompt or churn menus; occupied roots persist.
-    assert phase6["messages"] == 0
-    assert phase6["removals"] == 0
-    assert phase6["root_63"] is True
-    assert phase6["root_64"] is True
+    assert waypoint["boundary_labels"] == ["Check in with Warden"]
+    assert waypoint["checked_in_labels"] in ([], {})
+    assert waypoint["boundary_unit_id"] == waypoint["prompt_player_unit_id"]
+    assert waypoint["boundary_display_time"] == 20

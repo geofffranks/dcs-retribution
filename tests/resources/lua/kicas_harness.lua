@@ -1,427 +1,712 @@
--- Stub-DCS harness for resources/plugins/base/kicas.lua.
---
--- Drives two KICAS flights through report -> UNSAFE/Safe -> attack -> recall,
--- occupancy loss, and target-death/Winchester termination. Asserts mission-flow
--- invariants directly so an empty DCS task queue can never masquerade as
--- success. Usage: lua kicas_harness.lua <kicas.lua>
+-- Sequential per-client KICAS workflow harness. Usage:
+-- lua kicas_harness.lua <recon_reporting.lua> <kicas.lua>
+local reporting_path = assert(arg[1])
+local kicas_path = assert(arg[2])
+local fixture = dofile("tests/resources/lua/recon_kicas_test_env.lua")
+local NM = 1852
 
-local script_path = arg[1] or error("usage: kicas_harness.lua <kicas.lua>")
-
-STUB_TIME = 100
-local unit_registry = {}
-local user_flags = {}
-local messages = {}
-local menu_commands = {}
-local task_pushes = {}
-local recon_callbacks = nil
-local audio_phrases = {}
-recon_kicas_audio = {
-    exchange = function(first, second)
-        audio_phrases[#audio_phrases + 1] = { first = first, second = second }
-        return true
-    end,
-    clearance_lines = function(aircraft_callsign, affirmative)
-        return { role = "aircraft", fragments = { aircraft_callsign, affirmative and "affirmative" or "negative" } },
-            { role = "warden", fragments = { "warden", "dash" } }
-    end,
-    destruction_lines = function(aircraft_callsign, flight_callsign)
-        local aircraft_fragment = aircraft_callsign == "Slot Two Callsign"
-            and aircraft_callsign or "targets_destroyed_resuming_search"
-        local warden_fragment = aircraft_callsign == "Slot Two Callsign"
-            and flight_callsign or "warden"
-        return { role = "aircraft", fragments = { aircraft_fragment } },
-            { role = "warden", fragments = { warden_fragment, "dash", "copy_good_work" } }
-    end,
-    collateral_lines = function(flight_callsign, aircraft_callsign)
-        return { role = "aircraft", fragments = { flight_callsign, "dash", "abort_collateral_damage_incurred" } },
-            { role = "warden", fragments = { aircraft_callsign, "dash", "copy_aborting_targets" } }
-    end,
-}
-
-local function make_unit(name, id, player)
-    local unit = {
-        _name = name,
-        _id = id,
-        _player = player,
-        _exists = true,
-        _ammo = {},
-        _controller = { _tasks = {}, _has_task = false },
+local function load_runtime(include_isolation_flights)
+    local flights = {
+        { groupId = "41", name = "KICAS 1", role = "KICAS", units = {
+            { name = "Client One", client = "true", callsign = "Red One" },
+            { name = "Client Two", client = "true", callsign = "Red Two" },
+            { name = "AI One", client = "false" },
+            { name = "AI Two", client = "false" },
+        } },
     }
-    function unit:isExist() return self._exists end
-    function unit:getName() return self._name end
-    function unit:getID() return self._id end
-    function unit:getPlayerName() return self._player end
-    function unit:getController() return self._controller end
-    function unit:getAmmo() return self._ammo end
-    function unit._controller:pushTask(task)
-        self._tasks[#self._tasks + 1] = task
-        task_pushes[#task_pushes + 1] = { unit = name, task = task }
-        self._has_task = true
+    if include_isolation_flights then
+        table.insert(flights, { groupId = "42", name = "KICAS 2", role = "KICAS", units = {
+            { name = "Other Client", client = "true", callsign = "Blue One" },
+            { name = "Other AI", client = "false" },
+        } })
+        table.insert(flights, { groupId = "43", name = "Recon role", role = "Recon", units = {
+            { name = "Recon Client", client = "true", callsign = "Recon One" },
+        } })
+        table.insert(flights, { groupId = "44", name = "KICAS Identity Flight",
+            aircraftCallsign = "Flight Callsign", role = "KICAS", units = {
+                { name = "Identity One", client = "true", callsign = "Slot One Callsign" },
+                { name = "Identity Two", client = "true", callsign = "Slot Two Callsign" },
+                { name = "Identity AI", client = "false" },
+            } })
     end
-    function unit._controller:getHasTask() return self._has_task end
-    unit_registry[name] = unit
-    return unit
-end
-
-local human1 = make_unit("KICAS 1-1", 1, "Pilot One")
-local ai1 = make_unit("KICAS 1-2", 2, nil)
-local human2 = make_unit("KICAS 2-1", 3, "Pilot Two")
-local ai2 = make_unit("KICAS 2-2", 4, nil)
-local aaa = make_unit("AAA target", 101, nil)
-local aaa_sibling = make_unit("AAA unseen sibling", 105, nil)
-local aaa_unknown = make_unit("AAA unidentified", 106, nil)
-local sam = make_unit("SAM target", 102, nil)
-local armor = make_unit("Armor target", 103, nil)
-local building = make_unit("Building", 104, nil)
-local identity_slot1 = make_unit("KICAS identity 1-1", 5, nil)
-local identity_slot2 = make_unit("KICAS identity 1-2", 6, "Slot Two Pilot")
-local identity_ai = make_unit("KICAS identity 1-3", 7, nil)
-local identity_target = make_unit("Identity target", 107, nil)
-local identity_target_two = make_unit("Identity target two", 108, nil)
-
-Unit = { getByName = function(name) return unit_registry[name] end }
-Weapon = {
-    Category = { SHELL = 1, ROCKET = 2, BOMB = 3, MISSILE = 4 },
-    MissileCategory = { AAM = 10, AGM = 11 },
-}
-trigger = { action = {
-    setUserFlag = function(name, value)
-        user_flags[name] = value
-    end,
-    outTextForUnit = function(unit_id, text, display_time)
-        messages[#messages + 1] = { unit_id = unit_id, text = text, display_time = display_time }
-    end,
-} }
-missionCommands = {
-    addSubMenuForGroup = function(group_id, label)
-        return "root-" .. tostring(group_id) .. "-" .. label
-    end,
-    addCommandForGroup = function(group_id, label, _root, fn)
-        local token = "cmd-" .. tostring(group_id) .. "-" .. label .. "-" .. tostring(#menu_commands + 1)
-        menu_commands[token] = { group = group_id, label = label, fn = fn }
-        return token
-    end,
-    removeItemForGroup = function(group_id, _token)
-        for token, item in pairs(menu_commands) do
-            if item.group == group_id then menu_commands[token] = nil end
-        end
-    end,
-}
-logger = { info = function() end }
-timer = { getTime = function() return STUB_TIME end }
-recon_reporting = {
-    register_callbacks = function(callbacks) recon_callbacks = callbacks end,
-}
-
-dead_events = {}
-crash_events = {}
-unit_lost_events = {}
-kill_events = {}
-
-dcsRetribution = {
-    ReconReporting = {
-        Sites = {
-            { uuid = "site-aaa", units = {
-                { name = "AAA target", id = "101", type = "ZSU", threatClass = "aaa" },
-                { name = "AAA unseen sibling", id = "105", type = "ZSU", threatClass = "aaa" },
-                { name = "AAA unidentified", id = "106", type = "ZSU", threatClass = "aaa" },
-                { name = "Building", id = "104", type = "Building", threatClass = "other" },
-            } },
-            { uuid = "site-sam", units = {
-                { name = "SAM target", id = "102", type = "SA-8", threatClass = "sam" },
-                { name = "Armor target", id = "103", type = "T-72", threatClass = "armor" },
-            } },
-            { uuid = "site-identity", units = {
-                { name = "Identity target", id = "107", unitId = "107", type = "SA-8", threatClass = "sam" },
-            } },
-            { uuid = "site-identity-two", units = {
-                { name = "Identity target two", id = "108", unitId = "108", type = "SA-8", threatClass = "sam" },
-            } },
+    dcsRetribution = {
+        ReconReporting = {
+            Sites = {
+                { uuid = "site-a", x = "0", z = "0", units = {
+                    { name = "AAA One", id = "1", unitId = "101", type = "ZSU", threatClass = "aaa", sam = "false" },
+                    { name = "SAM Two", id = "2", unitId = "102", type = "SA-8", threatClass = "sam", sam = "false" },
+                    { name = "Unknown", id = "3", unitId = "103", type = "SA-10", threatClass = "sam", sam = "false" },
+                    { name = "Building", id = "4", unitId = "104", type = "Building", threatClass = "other", sam = "false" },
+                    { name = "Next Target", id = "5", unitId = "105", type = "T-72", threatClass = "armor", sam = "false" },
+                    { name = "Static Threat", id = "6", unitId = "106", type = "ZSU", threatClass = "aaa", sam = "false" },
+                } },
+            },
+            Flights = flights,
+            TargetedFlights = {},
         },
-        Flights = {
-            { groupId = "41", name = "KICAS 1", role = "KICAS", units = {
-                { name = "KICAS 1-1", client = "true", callsign = "Red One" },
-                { name = "KICAS 1-2", client = "false" },
-            } },
-            { groupId = "42", name = "KICAS 2", role = "KICAS", units = {
-                { name = "KICAS 2-1", client = "true" },
-                { name = "KICAS 2-2", client = "false" },
-            } },
-            { groupId = "44", name = "KICAS Identity Flight", aircraftCallsign = "Flight Callsign", role = "KICAS", units = {
-                { name = "KICAS identity 1-1", client = "true", callsign = "Slot One Callsign" },
-                { name = "KICAS identity 1-2", client = "true", callsign = "Slot Two Callsign" },
-                { name = "KICAS identity 1-3", client = "false" },
-            } },
-            { groupId = "43", name = "Recon 1", role = "Recon", units = {
-                { name = "KICAS 2-1", client = "true" },
-            } },
-        },
-    },
+    }
+    local env = fixture.create_environment()
+    env.unit("Client One", { id = 1, player = "One", point = { x = 0, y = 0, z = 0 } })
+    env.unit("Client Two", { id = 2, player = "Two", point = { x = 30000, y = 0, z = 0 } })
+    env.unit("AI One", { id = 3, point = { x = 0, y = 0, z = 0 }, ammo = {
+        { count = 2, desc = { category = Weapon and Weapon.Category and Weapon.Category.ROCKET or 2 } },
+    } })
+    env.unit("AI Two", { id = 4, point = { x = 0, y = 0, z = 0 }, ammo = {
+        { count = 2, desc = { category = 2 } },
+    } })
+    env.unit("AAA One", { id = 101, point = { x = 100, y = 0, z = 0 } })
+    env.unit("SAM Two", { id = 102, point = { x = 200, y = 0, z = 0 } })
+    env.unit("Unknown", { id = 103, point = { x = 40000, y = 0, z = 0 } })
+    env.unit("Building", { id = 104, point = { x = 300, y = 0, z = 0 } })
+    env.unit("Next Target", { id = 105, point = { x = 8 * NM, y = 0, z = 0 } })
+    env.static_object("Static Threat", {
+        id = 106, point = { x = 60000, y = 0, z = 60000 },
+    })
+    if include_isolation_flights then
+        env.unit("Other Client", {
+            id = 5, player = "Other", point = { x = 60000, y = 0, z = 60000 },
+        })
+        env.unit("Other AI", {
+            id = 6, point = { x = 60000, y = 0, z = 60000 },
+            ammo = { { count = 2, desc = { category = 2 } } },
+        })
+        env.unit("Recon Client", {
+            id = 7, player = "Recon", point = { x = 60000, y = 0, z = 60000 },
+        })
+        env.unit("Identity One", { id = 8, point = { x = 60000, y = 0, z = 60000 } })
+        env.unit("Identity Two", {
+            id = 9, player = "Identity Two", point = { x = 60000, y = 0, z = 60000 },
+        })
+        env.unit("Identity AI", {
+            id = 10, point = { x = 60000, y = 0, z = 60000 },
+            ammo = { { count = 2, desc = { category = 2 } } },
+        })
+    end
+    dofile(reporting_path)
+    dofile(kicas_path)
+    -- Keep tasked aircraft supplied so termination tests do not accidentally
+    -- take the Winchester path before the behavior under test.
+    for _, name in ipairs({ "AI One", "AI Two", "Client Two" }) do
+        env.units[name]._ammo = { { count = 2, desc = { category = 2 } } }
+    end
+    return env
+end
+
+local function report(env, slot, group_id)
+    group_id = group_id or 41
+    local command = assert(env.find_command(group_id, slot, "Report nearest"), "report offer missing")
+    command.fn()
+    return command
+end
+
+local function workflow(unit_name, group_id)
+    group_id = group_id or 41
+    return recon_reporting._flights[group_id].clients[unit_name].workflow
+end
+
+local function assert_only(env, slot, expected)
+    local labels = env.labels(41, slot)
+    assert(#labels == #expected, slot .. " labels: " .. table.concat(labels, " | "))
+    for index, label in ipairs(expected) do
+        assert(labels[index] == label, slot .. " label " .. index .. ": " .. tostring(labels[index]))
+    end
+end
+
+-- UNSAFE records no engagement, hides every other action, and requires resume.
+local env = load_runtime()
+recon_reporting.poll()
+local client_one_stale_report = report(env, "Red One")
+assert(workflow("Client One").phase == "clearance")
+assert(#workflow("Client One").targets == 2, "identified eligible threats missing")
+assert_only(env, "Red One", { "SAFE", "UNSAFE" })
+assert(not env.find_command(41, "Red One", "Report nearest"))
+local stale_safe = env.find_command(41, "Red One", "SAFE").fn
+env.click(41, "Red One", "UNSAFE")
+assert(workflow("Client One").clearance == "unsafe"
+    and workflow("Client One").engagement == "none")
+assert(#env.tasks == 0)
+assert_only(env, "Red One", { "Resume mission" })
+stale_safe()
+assert(workflow("Client One").phase == "resume", "stale SAFE changed UNSAFE workflow")
+env.click(41, "Red One", "Resume mission")
+assert(workflow("Client One") == nil)
+assert(env.find_command(41, "Red One", "Report nearest"), "resume did not offer next cluster")
+
+-- No eligible identified threats means no clearance workflow and no deadlock.
+env = load_runtime()
+env.units["AI One"]._detected = {
+    { object = env.units["Unknown"], distance = 100, type = false },
 }
+env.units["Unknown"]._point = { x = 1000, y = 0, z = 0 }
+env.units["Client Two"]._player = nil
+env.units["Client Two"]._exists = false
+env.units["AI Two"]._exists = false
+env.units["AI One"]._point = { x = 0, y = 0, z = 0 }
+-- The player has no visual contacts; only the explicit AI detection below.
+env.visible_filter = function() return false end
+env.units["AAA One"]._point = { x = 50000, y = 0, z = 0 }
+env.units["SAM Two"]._point = { x = 50000, y = 0, z = 0 }
+env.units["Building"]._point = { x = 50000, y = 0, z = 0 }
+env.units["Next Target"]._point = { x = 60000, y = 0, z = 0 }
+recon_reporting.poll()
+report(env, "Red One")
+assert(workflow("Client One") == nil, "unknown contact created KICAS targets")
+assert(#env.tasks == 0)
+local exported = recon_reporting.export()
+assert(exported.reports[1].units[1].type == "unknown")
 
-dofile(script_path)
-assert(type(kicas) == "table", "KICAS runtime not loaded")
-assert(type(recon_callbacks) == "table", "report callbacks not registered")
-assert(kicas._audio == recon_kicas_audio.exchange, "audio callback not registered")
-assert(kicas._flights[41] ~= nil and kicas._flights[42] ~= nil)
-assert(kicas._flights[43] == nil, "Recon role must not get KICAS state")
+-- SAFE with no current AI wingmen provides resume and never tasks a human.
+env = load_runtime()
+env.units["AI One"]._exists = false
+env.units["AI Two"]._exists = false
+-- Client Two remains human-controlled; a vacated slot would be AI-eligible.
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+assert(workflow("Client One").phase == "resume")
+assert_only(env, "Red One", { "Resume mission (no AI wingmen)" })
+assert(#env.tasks == 0)
+env.click(41, "Red One", "Resume mission")
+assert(workflow("Client One") == nil)
 
--- A report in group 41 creates a clearance prompt only for that flight.
-recon_callbacks.on_report_submitted(41, "KICAS 1", "site-aaa",
-    { ["AAA target"] = true, ["AAA unidentified"] = true },
-    { ["AAA target"] = true })
-assert(kicas._unit_sites["AAA target"] == "site-aaa")
-assert(kicas._unit_sites["AAA unseen sibling"] == "site-aaa")
-assert(kicas._unit_sites["AAA unidentified"] == "site-aaa")
-assert(kicas._unit_sites["Building"] == nil)
-assert(kicas._flights[41].clearances["site-aaa"] == "unanswered")
-assert(kicas._flights[42].clearances["site-aaa"] == nil, "cross-group clearance leak")
-assert(#audio_phrases == 0, "report combat callback must not duplicate ID04 audio")
-
--- An unidentified-only report gets no clearance prompt or target menu.
-recon_callbacks.on_report_submitted(42, "KICAS 2", "site-aaa",
-    { ["AAA unidentified"] = true }, {})
-assert(kicas._flights[42].clearances["site-aaa"] == "unanswered")
--- No legacy report-only HUD chatter: state and menu assertions below are authoritative.
-for _, command in pairs(menu_commands) do
-    assert(command.group ~= 42, "unidentified-only report created target menu")
+-- A generic engage tasks every current AI member against every identified
+-- eligible target, never humans, unknown contacts, buildings, or unseen units.
+env = load_runtime()
+env.units["Client Two"]._player = nil -- vacated client slot is currently AI
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+assert_only(env, "Red One", { "Engage wingmen on reported cluster" })
+local stale_engage = env.find_command(41, "Red One", "Engage wingmen").fn
+env.click(41, "Red One", "Engage wingmen")
+assert(workflow("Client One").phase == "active")
+assert(kicas._flights[41].attack.client == "Client One")
+assert(#env.tasks == 6, "expected three current AI members x two eligible targets")
+local tasked = {}
+local flags = {}
+for _, pushed in ipairs(env.tasks) do
+    tasked[pushed.unit] = true
+    local task = pushed.task
+    assert(task.id == "ControlledTask" and task.params.task.id == "AttackUnit")
+    local target_id = task.params.task.params.unitId
+    assert(target_id == 101 or target_id == 102, "ineligible target was tasked")
+    assert(target_id ~= 103 and target_id ~= 104 and target_id ~= 105)
+    local flag = task.params.stopCondition.userFlag
+    assert(type(flag) == "string" and flag ~= "" and not flags[flag])
+    assert(task.params.stopCondition.userFlagValue == true)
+    flags[flag] = true
 end
+assert(tasked["AI One"] and tasked["AI Two"] and tasked["Client Two"])
+assert(not tasked["Client One"], "human client was tasked")
+assert_only(env, "Red One", { "Recall wingmen" })
+assert(recon_reporting._callbacks.should_skip_ai_detection("AI One") == true)
+assert(recon_reporting._callbacks.should_skip_ai_detection("Client One") == false)
 
-local function task_flag_for(unit_name, occurrence)
-    local seen = 0
-    for _, pushed in ipairs(task_pushes) do
-        if pushed.unit == unit_name then
-            seen = seen + 1
-            if seen == occurrence then
-                return pushed.task.params.stopCondition.userFlag
-            end
-        end
-    end
-    error("no pushed task for " .. unit_name .. " occurrence " .. tostring(occurrence))
-end
-
-local function find_command(group, text)
-    for _, command in pairs(menu_commands) do
-        if command.group == group and string.find(command.label, text, 1, true) then
-            return command
-        end
-    end
-    return nil
-end
-
-local unsafe = find_command(41, "UNSAFE")
-assert(unsafe, "UNSAFE option missing")
-unsafe.fn()
-assert(kicas._flights[41].clearances["site-aaa"] == "unsafe")
-assert(#task_pushes == 0, "UNSAFE must not task wingmen")
-local audio_after_unsafe = #audio_phrases
-unsafe.fn()
-assert(#audio_phrases == audio_after_unsafe, "repeated UNSAFE must not replay audio")
-
-local safe = find_command(41, "SAFE - cleared")
-assert(safe, "SAFE reassessment option missing")
-safe.fn()
-assert(kicas._flights[41].clearances["site-aaa"] == "safe")
-assert(#task_pushes == 0, "SAFE judgment alone must not task wingmen")
-local audio_after_safe = #audio_phrases
-safe.fn()
-assert(#audio_phrases == audio_after_safe, "repeated SAFE must not replay audio")
-assert(find_command(41, "Engage AAA (ZSU)") ~= nil, "reported identified threat missing")
-assert(find_command(41, "AAA unidentified") == nil, "unknown label leaked into target menu")
-assert(find_command(41, "AAA unseen sibling") == nil, "unseen sibling leaked into menu")
-kicas.on_engage_pressed(41, "site-aaa", "AAA unseen sibling")
-assert(#task_pushes == 0, "forged order tasked an unseen sibling")
-
--- If the only AI member has become human, no attack is issued to that unit.
-ai1._player = "Rejoined Pilot"
-assert(kicas.on_engage_pressed(41, "site-aaa", "AAA target") == nil)
-assert(#task_pushes == 0, "human-controlled member was tasked")
-ai1._player = nil
-
--- Exact mapped target and participating flight's AI only.
-local engage = find_command(41, "Engage AAA")
-assert(engage, "eligible AAA engage option missing")
-local stale_engage = engage.fn
-engage.fn()
-assert(#task_pushes == 1, "expected one AI wingman task")
-assert(task_pushes[1].unit == "KICAS 1-2", "wrong flight/member was tasked")
-local wrapped = task_pushes[1].task
-assert(wrapped.id == "ControlledTask")
-assert(wrapped.params.task.id == "AttackUnit")
-assert(wrapped.params.task.params.unitId == 101)
-assert(type(wrapped.params.stopCondition.userFlag) == "string")
-assert(wrapped.params.stopCondition.userFlagValue == true)
-local attack_flag = task_flag_for("KICAS 1-2", 1)
-assert(attack_flag == wrapped.params.stopCondition.userFlag)
-assert(recon_callbacks.should_skip_ai_detection("KICAS 1-2") == true)
-assert(recon_callbacks.should_skip_ai_detection("KICAS 1-1") == false)
-assert(recon_callbacks.should_skip_ai_detection("KICAS 2-2") == false)
-assert(kicas._flights[42].attack == nil, "cross-group attack leak")
-
--- If the only tasked member becomes human-controlled, stop its own task and
--- end the attack rather than allowing scripted authority to persist.
-local human_change_flag = wrapped.params.stopCondition.userFlag
-ai1._player = "Pilot takes control"
-kicas.tick()
-assert(user_flags[human_change_flag] == true, "human-converted unit task was not stopped")
-assert(kicas._flights[41].attack == nil, "attack persisted with no AI wingmen")
-assert(recon_callbacks.should_skip_ai_detection("KICAS 1-2") == false)
-ai1._player = nil
-kicas.on_engage_pressed(41, "site-aaa", "AAA target")
-assert(#task_pushes == 2, "fresh engage after AI return was not accepted")
-local reengage_flag = task_flag_for("KICAS 1-2", 2)
-
--- Remember an unrelated native task / queue state. KICAS cancellation may set
--- only its own stop flag and must never pop/reset the unrelated task.
-ai1._controller._has_task = true
-local recall = find_command(41, "Recall wingmen")
-assert(recall, "recall option missing")
-recall.fn()
-assert(user_flags[reengage_flag] == true, "recall did not set own task stop flag")
-assert(ai1._controller._has_task == true, "task liveness was mutated")
-assert(#ai1._controller._tasks == 2, "script must not pop/reset task stack")
-assert(kicas._flights[41].attack == nil)
-assert(kicas._flights[41].clearances["site-aaa"] == "unanswered")
--- Old engage callback is stale after recall and cannot replay the attack.
+-- Another client can report and choose clearance, but cannot engage or recall
+-- the shared AI. Its busy workflow has an explicit resume path.
+env.units["Client Two"]._player = "Two"
+env.units["Client Two"]._point = { x = 0, y = 0, z = 0 }
+env.units["Next Target"]._point = { x = 300, y = 0, z = 0 }
+recon_reporting.poll()
+-- Client One's submitted units are independent; Client Two sees its own cluster.
+report(env, "Red Two")
+assert(workflow("Client Two") and workflow("Client One"))
+assert_only(env, "Red Two", { "SAFE", "UNSAFE" })
+local other_recall = kicas.on_recall_pressed
+other_recall(41, "Client Two", workflow("Client Two").id)
+assert(kicas._flights[41].attack ~= nil, "other client recalled active attack")
+env.click(41, "Red Two", "SAFE")
+assert(workflow("Client Two").phase == "resume")
+assert_only(env, "Red Two", { "Resume mission (wingmen busy)" })
+local task_count = #env.tasks
 stale_engage()
-assert(#task_pushes == 2, "stale menu callback replayed a recalled attack")
+assert(#env.tasks == task_count, "stale engage replayed an attack")
+env.click(41, "Red Two", "Resume mission")
+assert(workflow("Client Two") == nil and kicas._flights[41].attack ~= nil)
 
--- Reassess + engage again, then flight abandonment must only cancel this flight.
-kicas.on_safe_pressed(41, "site-aaa")
-kicas.on_engage_pressed(41, "site-aaa", "AAA target")
-local second_flag = task_flag_for("KICAS 1-2", 3)
-recon_callbacks.on_flight_abandoned(41, "KICAS 1")
-assert(user_flags[second_flag] == true, "abandon did not set own flag")
-assert(kicas._flights[41].attack == nil and kicas._flights[41].clearances["site-aaa"] == "unanswered")
-assert(kicas._flights[42].attack == nil, "abandon affected another flight")
-recon_callbacks.on_flight_resumed(41, "KICAS 1")
-assert(kicas._flights[41].attack == nil, "rejoin replayed canceled attack")
-assert(kicas._flights[41].clearances["site-aaa"] == "unanswered", "rejoin must require fresh clearance")
+-- Recall sets every fresh stop flag, produces a clear non-combat resume label,
+-- and stale engage/recall callbacks cannot restart or alter a later workflow.
+local attack_flags = {}
+for flag in pairs(flags) do attack_flags[#attack_flags + 1] = flag end
+local stale_recall = env.find_command(41, "Red One", "Recall wingmen").fn
+env.click(41, "Red One", "Recall wingmen")
+assert(kicas._flights[41].attack == nil)
+assert(workflow("Client One").phase == "complete"
+    and workflow("Client One").engagement == "ended")
+assert_only(env, "Red One", { "Attack ended, resuming mission" })
+for _, flag in ipairs(attack_flags) do assert(env.flags[flag] == true) end
+stale_engage()
+stale_recall()
+assert(#env.tasks == task_count and kicas._flights[41].attack == nil)
+env.click(41, "Red One", "Attack ended")
+assert(workflow("Client One") == nil)
 
--- An empty task queue is NOT completion. The target is alive, so tick must not
--- set the stop flag or claim success; getHasTask is not consulted.
-recon_callbacks.on_report_submitted(42, "KICAS 2", "site-sam",
-    { ["SAM target"] = true, ["Armor target"] = true },
-    { ["SAM target"] = true, ["Armor target"] = true })
-kicas.on_safe_pressed(42, "site-sam")
-ai2._ammo = { { count = 2, desc = { category = Weapon.Category.ROCKET } } }
-kicas.on_engage_pressed(42, "site-sam", "SAM target")
-local third_flag = task_flag_for("KICAS 2-2", 1)
-ai2._controller._has_task = false
+-- Completion requires every original eligible target to be gone; an empty task
+-- queue is irrelevant. Completion then waits for explicit resume.
+env = load_runtime()
+env.units["AI Two"]._exists = false
+env.units["Client Two"]._player = nil
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+assert(#env.tasks == 4, "expected two AI members x two targets")
+local active_flags = {}
+for _, pushed in ipairs(env.tasks) do
+    active_flags[pushed.task.params.stopCondition.userFlag] = true
+end
+env.units["AI One"]._controller.has_task = false
+env.units["Client Two"]._controller.has_task = false
 kicas.tick()
-assert(kicas._flights[42].attack ~= nil, "empty queue falsely completed attack")
-assert(user_flags[third_flag] ~= true, "empty queue set completion flag")
-
--- Exact target death evidence ends the bounded attack and sets its flag.
-local messages_before_first_death = #messages
-dead_events[#dead_events + 1] = "SAM target"
+assert(kicas._flights[41].attack ~= nil, "empty task queue falsely completed attack")
+dead_events[#dead_events + 1] = "AAA One"
 kicas.tick()
-assert(kicas._flights[42].attack == nil, "target death did not end attack")
-assert(user_flags[third_flag] == true, "target death did not set task flag")
-assert(user_flags[second_flag] == true, "other flight own flag changed unexpectedly")
-assert(audio_phrases[#audio_phrases].first.fragments[1] == "targets_destroyed_resuming_search", "successful completion should play destruction audio")
-assert(#messages == messages_before_first_death, "attack completion must not add HUD chatter")
-
--- A distinct later attack on the same flight emits exactly one additional ID11.
-local audio_count_after_first_death = #audio_phrases
-auto_target = "Armor target"
-kicas.on_engage_pressed(42, "site-sam", auto_target)
-assert(kicas._flights[42].attack ~= nil, "second distinct attack was not accepted")
-dead_events[#dead_events + 1] = auto_target
+assert(kicas._flights[41].attack ~= nil, "partial target loss falsely completed cluster")
+dead_events[#dead_events + 1] = "SAM Two"
 kicas.tick()
-assert(kicas._flights[42].attack == nil, "second target death did not end attack")
-assert(#audio_phrases == audio_count_after_first_death + 1, "second target death must add exactly one ID11")
+assert(kicas._flights[41].attack == nil)
+assert(workflow("Client One").phase == "complete"
+    and workflow("Client One").engagement == "complete")
+assert_only(env, "Red One", { "Attack complete, resuming mission" })
+for flag in pairs(active_flags) do assert(env.flags[flag] == true) end
+local audio_count = #env.audio
 kicas.tick()
-assert(#audio_phrases == audio_count_after_first_death + 1, "idle poll duplicated ID11")
+assert(#env.audio == audio_count, "idle tick duplicated completion audio")
+env.click(41, "Red One", "Attack complete")
+assert(workflow("Client One") == nil)
 
--- All eligible threat options disappear when their targets die; non-threat
--- building metadata was excluded from the attackable map from the start.
-dead_events[#dead_events + 1] = "AAA target"
-dead_events[#dead_events + 1] = "Armor target"
+-- Winchester ends with a clear resume path and does not auto-engage again.
+env = load_runtime()
+env.units["AI Two"]._exists = false
+env.units["Client Two"]._player = nil
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+local winchester_flags = {}
+for _, pushed in ipairs(env.tasks) do
+    winchester_flags[#winchester_flags + 1] = pushed.task.params.stopCondition.userFlag
+end
+for _, name in ipairs({ "AI One", "AI Two", "Client Two" }) do
+    env.units[name]._ammo = {
+        { count = 100, desc = { category = 1 } }, -- guns excluded
+        { count = 2, desc = { category = 4, missileCategory = 10 } }, -- AAM excluded
+    }
+end
 kicas.tick()
-assert(kicas._unit_sites["Building"] == nil, "non-threat building became attackable")
-assert(find_command(41, "Engage AAA") == nil)
-assert(find_command(42, "Engage ARMOR") == nil)
+assert(kicas._flights[41].attack == nil)
+assert_only(env, "Red One", { "Winchester, resuming mission" })
+for _, flag in ipairs(winchester_flags) do assert(env.flags[flag] == true) end
+assert(#env.tasks == 4, "Winchester automatically re-engaged")
 
--- Winchester classification excludes guns/shells and AAMs while retaining
--- rockets, bombs and non-AAM missiles as relevant ground stores.
-local classify = kicas._test_relevant_ground_stores
-assert(type(classify) == "function", "test seam for store classification missing")
-local ammo_unit = make_unit("Ammo tester", 900, nil)
+-- Loss/human conversion of all tasked wingmen stops their own tasks and ends
+-- the attack without touching native task queues or another client's workflow.
+env = load_runtime()
+env.units["AI Two"]._exists = false
+env.units["Client Two"]._player = nil
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+local loss_flags = {}
+for _, pushed in ipairs(env.tasks) do
+    loss_flags[pushed.task.params.stopCondition.userFlag] = pushed.unit
+end
+local native_tasks = #env.units["AI One"]._controller.tasks
+env.units["AI One"]._player = "Human took control"
+env.units["Client Two"]._exists = false
+kicas.tick()
+assert(kicas._flights[41].attack == nil)
+assert(#env.units["AI One"]._controller.tasks == native_tasks, "native task stack mutated")
+for flag in pairs(loss_flags) do assert(env.flags[flag] == true) end
+assert_only(env, "Red One", { "Attack ended, resuming mission" })
+
+-- Partial push failure is transactional: all previously issued tasks receive
+-- stop flags, no active attack remains, and the workflow can be resumed.
+env = load_runtime()
+env.units["Client Two"]._player = nil
+local original_push = env.units["AI Two"]._controller.pushTask
+env.units["AI Two"]._controller.pushTask = function()
+    error("simulated DCS push failure")
+end
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+assert(#env.tasks == 2, "fixture should fail on second AI member after two pushes")
+assert(kicas._flights[41].attack == nil)
+assert(workflow("Client One").phase == "resume")
+assert_only(env, "Red One", { "Attack could not be tasked, resuming mission" })
+for _, pushed in ipairs(env.tasks) do
+    assert(env.flags[pushed.task.params.stopCondition.userFlag] == true,
+        "partial push left an active task without stop flag")
+end
+env.units["AI Two"]._controller.pushTask = original_push
+env.click(41, "Red One", "Attack could not be tasked")
+assert(workflow("Client One") == nil)
+
+-- Losing one of several tasked wingmen stops only that member's tasks. The
+-- surviving AI keeps attacking and targets still determine completion.
+env = load_runtime()
+env.units["Client Two"]._player = nil
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+local partial_loss_flags = {}
+for _, pushed in ipairs(env.tasks) do
+    if pushed.unit == "AI Two" then
+        partial_loss_flags[pushed.task.params.stopCondition.userFlag] = true
+    end
+end
+env.units["AI Two"]._exists = false
+kicas.tick()
+assert(kicas._flights[41].attack ~= nil
+    and kicas._flights[41].attack.pushed["AI One"]
+    and not kicas._flights[41].attack.pushed["AI Two"],
+    "partial wingman loss incorrectly ended the surviving attack")
+assert(workflow("Client One").phase == "active")
+for flag in pairs(partial_loss_flags) do assert(env.flags[flag] == true) end
+
+-- Departure during clearance preserves an explicit resume path on rejoin;
+-- departure during attack stops it rather than leaving shared AI tasked.
+env = load_runtime()
+recon_reporting.poll()
+report(env, "Red One")
+local departed_safe = env.find_command(41, "Red One", "SAFE").fn
+env.units["Client One"]._player = nil
+recon_reporting.poll()
+assert(workflow("Client One").phase == "resume"
+    and workflow("Client One").resume_label == "Client left, resuming mission")
+departed_safe()
+assert(workflow("Client One").phase == "resume", "departed client accepted stale SAFE")
+env.units["Client One"]._player = "One"
+recon_reporting.poll()
+assert_only(env, "Red One", { "Client left, resuming mission" })
+env.click(41, "Red One", "Client left")
+assert(workflow("Client One") == nil)
+
+env = load_runtime()
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+local departure_flags = {}
+for _, pushed in ipairs(env.tasks) do
+    departure_flags[pushed.task.params.stopCondition.userFlag] = true
+end
+env.units["Client One"]._player = nil
+recon_reporting.poll()
+assert(kicas._flights[41].attack == nil
+    and workflow("Client One").phase == "complete",
+    "client departure left an active shared attack")
+for flag in pairs(departure_flags) do assert(env.flags[flag] == true) end
+env.units["Client One"]._player = "One"
+recon_reporting.poll()
+assert_only(env, "Red One", { "Attack ended, resuming mission" })
+
+-- A live static-only target remains eligible and taskable, and cannot be
+-- mistaken for a disappeared target that completes the attack prematurely.
+env = load_runtime()
+env.units["AI Two"]._exists = false
+env.units["Client Two"]._exists = false
+env.units["AAA One"]._point = { x = 60000, y = 0, z = 60000 }
+env.units["SAM Two"]._point = { x = 60000, y = 0, z = 60000 }
+env.units["Building"]._point = { x = 60000, y = 0, z = 60000 }
+env.units["Next Target"]._point = { x = 60000, y = 0, z = 60000 }
+env.static_objects["Static Threat"]._point = { x = 100, y = 0, z = 0 }
+recon_reporting.poll()
+report(env, "Red One")
+assert(#workflow("Client One").targets == 1
+    and workflow("Client One").targets[1] == "Static Threat",
+    "live static target was omitted or treated as dead")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+assert(#env.tasks == 1 and env.tasks[1].task.params.task.params.unitId == 106,
+    "static target was not tasked by its metadata ID")
+kicas.tick()
+assert(kicas._flights[41].attack ~= nil, "live static falsely completed attack")
+assert(workflow("Client One").phase == "active")
+-- Losing every target handle without death evidence ends safely, not as a kill.
+env.static_objects["Static Threat"]._exists = false
+local unresolved_audio = #env.audio
+kicas.tick()
+assert(kicas._flights[41].attack == nil
+    and workflow("Client One").engagement == "ended"
+    and workflow("Client One").resume_label == "Attack ended, resuming mission"
+    and #env.audio == unresolved_audio,
+    "unresolved static was treated as confirmed destruction")
+
+-- All ordinary Unit handles can disappear without any death event as well.
+env = load_runtime()
+env.units["AI Two"]._exists = false
+env.units["Client Two"]._player = nil
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+env.units["AAA One"]._exists = false
+env.units["SAM Two"]._exists = false
+local removed_audio = #env.audio
+kicas.tick()
+assert(#dead_events == 0 and kicas._flights[41].attack == nil
+    and workflow("Client One").engagement == "ended"
+    and #env.audio == removed_audio,
+    "all handles removed without death events falsely completed the attack")
+
+-- A verified zero-life state is authoritative even if the event stream is absent.
+env = load_runtime()
+env.units["AI Two"]._exists = false
+env.units["Client Two"]._player = nil
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+env.click(41, "Red One", "Engage wingmen")
+env.units["AAA One"]._life = 0
+env.units["SAM Two"]._life = 0
+local zero_life_audio = #env.audio
+kicas.tick()
+assert(kicas._flights[41].attack == nil
+    and workflow("Client One").engagement == "complete"
+    and #env.audio == zero_life_audio + 1,
+    "verified zero-life targets did not complete the attack")
+
+-- Every captured KICAS action is invalid across departure/rejoin, while the
+-- client's persisted workflow remains available to the new occupancy generation.
+env = load_runtime()
+recon_reporting.poll()
+report(env, "Red One")
+local rejoin_safe = env.find_command(41, "Red One", "SAFE").fn
+local rejoin_unsafe = env.find_command(41, "Red One", "UNSAFE").fn
+env.click(41, "Red One", "SAFE")
+local rejoin_engage = env.find_command(41, "Red One", "Engage wingmen").fn
+env.click(41, "Red One", "Engage wingmen")
+local rejoin_recall = env.find_command(41, "Red One", "Recall wingmen").fn
+env.click(41, "Red One", "Recall wingmen")
+local rejoin_resume = env.find_command(41, "Red One", "Attack ended").fn
+local persisted_workflow = workflow("Client One")
+local rejoin_task_count = #env.tasks
+local rejoin_audio_count = #env.audio
+env.units["Client One"]._player = nil
+recon_reporting.poll()
+env.units["Client One"]._player = "One"
+recon_reporting.poll()
+-- Put the persisted workflow into each action's valid phase before replaying
+-- its old callback; phase checks alone must not be what rejects the stale click.
+persisted_workflow.phase = "clearance"
+persisted_workflow.clearance = nil
+rejoin_safe()
+assert(persisted_workflow.phase == "clearance" and persisted_workflow.clearance == nil
+    and #env.audio == rejoin_audio_count, "stale SAFE fired after rejoin")
+rejoin_unsafe()
+assert(persisted_workflow.phase == "clearance" and persisted_workflow.clearance == nil
+    and #env.audio == rejoin_audio_count, "stale UNSAFE fired after rejoin")
+persisted_workflow.phase = "safe"
+rejoin_engage()
+assert(persisted_workflow.phase == "safe" and kicas._flights[41].attack == nil
+    and #env.tasks == rejoin_task_count, "stale engage fired after rejoin")
+
+-- A current-generation attack gives stale recall and resume live state to target.
+recon_reporting.refresh_menus(41)
+env.click(41, "Red One", "Engage wingmen")
+assert(persisted_workflow.phase == "active" and kicas._flights[41].attack ~= nil)
+rejoin_task_count = #env.tasks
+rejoin_audio_count = #env.audio
+rejoin_recall()
+assert(persisted_workflow.phase == "active" and kicas._flights[41].attack ~= nil
+    and #env.tasks == rejoin_task_count, "stale recall fired after rejoin")
+env.click(41, "Red One", "Recall wingmen")
+assert(persisted_workflow.phase == "complete" and kicas._flights[41].attack == nil)
+rejoin_resume()
+assert(workflow("Client One") == persisted_workflow
+    and persisted_workflow.phase == "complete"
+    and persisted_workflow.engagement == "ended"
+    and #env.tasks == rejoin_task_count and #env.audio == rejoin_audio_count,
+    "stale resume cleared the post-rejoin workflow")
+
+-- SAFE confirms through native HUD text only for the answering client.
+env = load_runtime()
+recon_reporting.poll()
+report(env, "Red One")
+local safe_message_count = #env.messages
+env.click(41, "Red One", "SAFE")
+assert(#env.messages == safe_message_count + 1
+    and env.messages[#env.messages].unit_id == 1
+    and env.messages[#env.messages].text == "Attack commands are now available for this contact.",
+    "SAFE confirmation was not sent only to the answering client")
+
+-- Store classification retains rockets/bombs/non-AAM missiles and excludes
+-- guns/AAMs; unsampleable stores never declare Winchester.
+local ammo_unit = env.unit("Ammo Tester", { id = 900 })
 ammo_unit._ammo = {
-    { count = 200, desc = { category = Weapon.Category.SHELL } },
-    { count = 2, desc = { category = Weapon.Category.MISSILE, missileCategory = Weapon.MissileCategory.AAM } },
-    { count = 3, desc = { category = Weapon.Category.ROCKET } },
-    { count = 1, desc = { category = Weapon.Category.MISSILE, missileCategory = Weapon.MissileCategory.AGM } },
-    { count = 0, desc = { category = Weapon.Category.BOMB } },
+    { count = 200, desc = { category = 1 } },
+    { count = 2, desc = { category = 4, missileCategory = 10 } },
+    { count = 3, desc = { category = 2 } },
+    { count = 1, desc = { category = 3 } },
+    { count = 1, desc = { category = 4, missileCategory = 11 } },
 }
-assert(classify(ammo_unit) == 4, "store filter must count rockets + non-AAM missiles only")
-ammo_unit._ammo = {
-    { count = 100, desc = { category = Weapon.Category.SHELL } },
-    { count = 4, desc = { category = Weapon.Category.MISSILE, missileCategory = Weapon.MissileCategory.AAM } },
-}
-assert(classify(ammo_unit) == 0, "guns/AAMs must not prevent Winchester")
+assert(kicas._test_relevant_ground_stores(ammo_unit) == 5)
 
--- Focused multi-client identity scenario: slot 1 starts empty and slot 2 is
--- occupied. All transitions use the production callback/handler wiring; this
--- harness deliberately does not call an audio or menu builder directly.
-recon_callbacks.on_report_submitted(44, "KICAS Identity Flight", "site-identity",
-    { ["Identity target"] = true }, { ["Identity target"] = true })
-kicas.on_safe_pressed(44, "site-identity")
-kicas.on_engage_pressed(44, "site-identity", "Identity target")
-assert(kicas._flights[44].attack ~= nil, "identity attack was not created")
-assert(kicas._flights[44].attack.aircraft_callsign == "Slot Two Callsign",
-    "new attack did not capture slot 2 callsign")
+-- Collateral/reprimand entry points remain safe and collateral audio is once.
+local collateral_audio = #env.audio
+kicas.on_collateral(41)
+kicas.on_collateral(41)
+assert(#env.audio == collateral_audio + 1)
+kicas.reprimand(41)
+assert(#env.messages > 0)
 
--- While the attack is active, ID15 uses the current first occupied serialized
--- client slot and the flight callsign, and repeated callback delivery is once.
-local identity_audio_before_collateral = #audio_phrases
+-- Full-flight and cross-flight isolation use two simultaneous attacks. A
+-- wrong-flight/wrong-client order cannot task or recall either attack, and
+-- abandoning one flight stops only its own flags and workflows.
+env = load_runtime(true)
+assert(kicas._flights[41] and kicas._flights[42] and kicas._flights[44])
+assert(kicas._flights[43] == nil, "Recon role received KICAS state")
+env.units["Other Client"]._point = { x = 0, y = 0, z = 0 }
+env.units["Other AI"]._point = { x = 0, y = 0, z = 0 }
+recon_reporting.poll()
+report(env, "Red One")
+env.click(41, "Red One", "SAFE")
+local isolation_id_41 = workflow("Client One").id
+local isolation_tasks_before_wrong_flight = #env.tasks
+kicas.on_engage_pressed(42, "Client One", isolation_id_41)
+kicas.on_engage_pressed(41, "Other Client", isolation_id_41)
+assert(#env.tasks == isolation_tasks_before_wrong_flight
+    and kicas._flights[41].attack == nil and kicas._flights[42].attack == nil,
+    "wrong-flight tasking created an attack or task")
+env.click(41, "Red One", "Engage wingmen")
+report(env, "Blue One", 42)
+env.click(42, "Blue One", "SAFE")
+local isolation_id_42 = workflow("Other Client", 42).id
+env.click(42, "Blue One", "Engage wingmen")
+assert(kicas._flights[41].attack and kicas._flights[42].attack,
+    "isolation fixture did not create two active attacks")
+local isolation_flags_41 = {}
+local isolation_flags_42 = {}
+for _, flag in ipairs(kicas._flights[41].attack.flags) do
+    isolation_flags_41[flag] = true
+end
+for _, flag in ipairs(kicas._flights[42].attack.flags) do
+    isolation_flags_42[flag] = true
+    assert(not isolation_flags_41[flag], "cross-flight task stop flag was shared")
+end
+local isolation_task_units = {}
+for _, pushed in ipairs(env.tasks) do
+    isolation_task_units[pushed.unit] = true
+    assert(pushed.unit ~= "Other AI" or kicas._flights[42].attack.pushed["Other AI"],
+        "wrong-flight AI was tasked")
+    assert(pushed.unit ~= "Recon Client" and pushed.unit ~= "Identity AI",
+        "Recon or unrelated flight member was tasked")
+end
+assert(isolation_task_units["AI One"] and isolation_task_units["AI Two"]
+    and isolation_task_units["Other AI"] and not isolation_task_units["Client One"]
+    and not isolation_task_units["Other Client"],
+    "tasking did not stay within each flight's current AI members")
+local isolation_task_count = #env.tasks
+kicas.on_recall_pressed(42, "Other Client", isolation_id_41)
+kicas.on_recall_pressed(41, "Client Two", isolation_id_41)
+assert(#env.tasks == isolation_task_count and kicas._flights[41].attack
+    and kicas._flights[42].attack,
+    "wrong-flight or wrong-client recall aborted an attack")
+
+-- Group 41 has two occupied clients; losing the whole flight must not touch
+-- group 42's active attack or stop flags.
+env.units["Client One"]._player = nil
+env.units["Client Two"]._player = nil
+recon_reporting.poll()
+assert(kicas._flights[41].attack == nil and kicas._flights[42].attack,
+    "full-flight abandonment crossed into another flight")
+for flag in pairs(isolation_flags_41) do
+    assert(env.flags[flag] == true, "abandoned flight's task flag was not stopped")
+end
+for flag in pairs(isolation_flags_42) do
+    assert(env.flags[flag] ~= true, "full-flight abandonment stopped another flight's task")
+end
+assert(workflow("Other Client", 42).phase == "active",
+    "full-flight abandonment changed another client's workflow")
+env.units["Client One"]._player = "One"
+env.units["Client Two"]._player = "Two"
+recon_reporting.poll()
+assert(kicas._flights[41].attack == nil and kicas._flights[42].attack,
+    "rejoin replayed an abandoned attack or stopped the other flight")
+assert(workflow("Client One").phase == "complete"
+    and env.find_command(41, "Red One", "Attack ended"),
+    "rejoin did not preserve an explicit resume path")
+
+-- Group 42 has one occupied client. Its last-client departure removes the root,
+-- stops only group 42's flags, and resumption never replays the attack.
+local isolation_root_42_before = #env.roots(42) == 1
+env.units["Other Client"]._player = nil
+recon_reporting.poll()
+assert(isolation_root_42_before and #env.roots(42) == 0
+    and kicas._flights[42].attack == nil,
+    "last-client abandonment did not remove the root and stop its attack")
+for flag in pairs(isolation_flags_42) do
+    assert(env.flags[flag] == true, "last-client abandonment left a task flag active")
+end
+env.units["Other Client"]._player = "Other"
+recon_reporting.poll()
+assert(#env.roots(42) == 1 and kicas._flights[42].attack == nil
+    and workflow("Other Client", 42).phase == "complete"
+    and env.find_command(42, "Blue One", "Attack ended"),
+    "last-client resumption replayed attack or lost its resume path")
+env.click(42, "Blue One", "Attack ended")
+assert(workflow("Other Client", 42) == nil and kicas._flights[42].attack == nil,
+    "resume after last-client rejoin did not clear only the persisted workflow")
+print("KICAS-ISOLATION-OK")
+
+-- Audio identity is captured at attack creation for completion, while
+-- collateral uses the flight and the currently first occupied client slot.
+-- Adding an occupant must not cancel the attacking client's active workflow.
+env = load_runtime(true)
+env.units["Identity Two"]._point = { x = 0, y = 0, z = 0 }
+env.units["Identity AI"]._point = { x = 0, y = 0, z = 0 }
+local identity_audio_calls = {}
+recon_kicas_audio.collateral_lines = function(flight_callsign, aircraft_callsign)
+    identity_audio_calls[#identity_audio_calls + 1] = {
+        kind = "collateral", flight = flight_callsign, aircraft = aircraft_callsign,
+    }
+    return { role = "aircraft", text = "collateral", fragments = { "abort" } },
+        { role = "warden", text = "copy", fragments = { "copy" } }
+end
+recon_kicas_audio.destruction_lines = function(aircraft_callsign, flight_callsign)
+    identity_audio_calls[#identity_audio_calls + 1] = {
+        kind = "completion", flight = flight_callsign, aircraft = aircraft_callsign,
+    }
+    return { role = "aircraft", text = "destroyed", fragments = { "destroyed" } },
+        { role = "warden", text = "good work", fragments = { "copy" } }
+end
+recon_reporting.poll()
+report(env, "Slot Two Callsign", 44)
+env.click(44, "Slot Two Callsign", "SAFE")
+env.click(44, "Slot Two Callsign", "Engage wingmen")
+local identity_attack = assert(kicas._flights[44].attack)
+assert(identity_attack.aircraft_callsign == "Slot Two Callsign",
+    "attack did not capture the occupying client's callsign")
+local identity_hud_before = #env.messages
+env.units["Identity One"]._player = "Identity One"
+recon_reporting.poll()
+assert(kicas._flights[44].attack == identity_attack,
+    "adding a non-attacking occupant canceled the active attack")
 kicas.on_collateral(44)
-assert(#audio_phrases == identity_audio_before_collateral + 1,
-    "active collateral notification was not emitted once")
-local collateral_audio = audio_phrases[#audio_phrases]
-assert(collateral_audio.first.fragments[1] == "KICAS Identity Flight",
-    "ID15 did not use the flight callsign: " .. tostring(collateral_audio.first.fragments[1]))
-assert(collateral_audio.second.fragments[1] == "Slot Two Callsign",
-    "ID15 did not use current occupied slot 2 callsign: " .. tostring(collateral_audio.second.fragments[1]))
-kicas.on_collateral(44)
-assert(#audio_phrases == identity_audio_before_collateral + 1,
-    "duplicate ID15 callback emitted another exchange")
-
--- Completion must use the callsign captured at attack creation, even after
--- occupancy changes, and must emit ID11 once.
-identity_slot2._player = nil
-identity_slot1._player = "Slot One Pilot"
-local identity_audio_before_completion = #audio_phrases
-dead_events[#dead_events + 1] = "Identity target"
+local identity_collateral = identity_audio_calls[#identity_audio_calls]
+assert(identity_collateral.kind == "collateral"
+    and identity_collateral.flight == "KICAS Identity Flight"
+    and identity_collateral.aircraft == "Slot One Callsign",
+    "collateral did not use flight plus current occupied client callsign")
+dead_events[#dead_events + 1] = "AAA One"
+dead_events[#dead_events + 1] = "SAM Two"
 kicas.tick()
-assert(kicas._flights[44].attack == nil, "identity attack did not complete")
-assert(#audio_phrases == identity_audio_before_completion + 1,
-    "ID11 completion exchange was not emitted once")
-local completion_audio = audio_phrases[#audio_phrases]
-assert(completion_audio.first.fragments[1] == "Slot Two Callsign",
-    "ID11 did not retain the captured slot 2 callsign: " .. tostring(completion_audio.first.fragments[1]))
-assert(completion_audio.second.fragments[1] == "KICAS Identity Flight",
-    "ID11 did not use the flight callsign")
+local identity_completion = identity_audio_calls[#identity_audio_calls]
+assert(kicas._flights[44].attack == nil and identity_completion.kind == "completion"
+    and identity_completion.aircraft == "Slot Two Callsign"
+    and identity_completion.flight == "KICAS Identity Flight",
+    "completion did not retain the callsign captured at attack creation")
+local identity_audio_count = #identity_audio_calls
+local identity_hud_after = #env.messages
 kicas.tick()
-assert(#audio_phrases == identity_audio_before_completion + 1,
-    "idle tick duplicated ID11")
-
--- With both client slots occupied, serialized slot 1 is the first occupied
--- identity used by the production clearance callback.
-identity_slot2._player = "Slot Two Pilot Again"
-recon_callbacks.on_report_submitted(44, "KICAS Identity Flight", "site-identity-two",
-    { ["Identity target two"] = true }, { ["Identity target two"] = true })
-local identity_audio_before_both_occupied = #audio_phrases
-kicas.on_safe_pressed(44, "site-identity-two")
-assert(#audio_phrases == identity_audio_before_both_occupied + 1,
-    "both-occupied clearance exchange was not emitted")
-local both_occupied_audio = audio_phrases[#audio_phrases]
-assert(both_occupied_audio.first.fragments[1] == "Slot One Callsign",
-    "both-occupied selection did not use serialized slot 1 callsign")
-assert(both_occupied_audio.first.fragments[2] == "affirmative",
-    "clearance exchange aircraft line missing")
-assert(both_occupied_audio.second.fragments[1] == "warden",
-    "clearance exchange warden line missing")
+assert(#identity_audio_calls == identity_audio_count and #env.messages == identity_hud_after
+    and #env.messages == identity_hud_before,
+    "idle completion duplicated audio or added HUD dialogue")
+print("KICAS-AUDIO-IDENTITY-OK")
 
 print("KICAS-HARNESS-OK")

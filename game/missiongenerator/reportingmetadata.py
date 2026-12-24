@@ -146,7 +146,10 @@ class ReportingMetadataGenerator:
         for mapping in self.unit_map.theater_objects.values():
             theater_unit = mapping.theater_unit
             ground_object = theater_unit.ground_object
-            if ground_object.is_friendly(to_player=Player.BLUE):
+            if (
+                ground_object.control_point.captured.is_neutral
+                or ground_object.is_friendly(to_player=Player.BLUE)
+            ):
                 continue
             site = self.sites.get(ground_object.id)
             if site is None:
@@ -224,7 +227,7 @@ class ReportingMetadataGenerator:
             )
             for unit in flight_data.units
         ]
-        # Runtime selects the first occupied client in this serialized order;
+        # Runtime uses explicit per-client slot selection, not serialized order;
         # this value is only a fallback for metadata consumers without units.
         speaking_aircraft_callsign = aircraft_callsign(flight_data.units[0])
 

@@ -100,8 +100,8 @@ def test_search_areas_are_contested() -> None:
 
 def test_recon_area_only_accepts_recon_flights() -> None:
     # The stored role restricts which mission types may target the area, so a
-    # 100 NM Recon box can never be planned as a 50 NM KICAS box (or the
-    # reverse), even though both roles share this objective type.
+    # Recon box can never be planned as a KICAS box (or the reverse), even
+    # though both roles share this objective type.
     area = _search_area(role=FlightType.RECON)
     assert list(area.mission_types(Player.BLUE)) == [FlightType.RECON]
     assert list(area.mission_types(Player.RED)) == [FlightType.RECON]
@@ -323,19 +323,22 @@ def test_manual_creation_projects_exact_center() -> None:
 
 
 def test_manual_creation_sizes_by_role() -> None:
+    assert RECON_SEARCH_AREA_SIZE == nautical_miles(50)
+    assert KICAS_SEARCH_AREA_SIZE == nautical_miles(30)
+
     theater = _manual_theater(True)
     recon = manual_search_area(
         theater, LatLng(43.0, 43.0), FlightType.RECON, cast(Any, StubCoalition())
     )
     assert recon is not None
-    assert recon.width == RECON_SEARCH_AREA_SIZE
-    assert recon.length == RECON_SEARCH_AREA_SIZE
+    assert recon.width == nautical_miles(50)
+    assert recon.length == nautical_miles(50)
     kicas = manual_search_area(
         theater, LatLng(43.0, 43.0), FlightType.KICAS, cast(Any, StubCoalition())
     )
     assert kicas is not None
-    assert kicas.width == KICAS_SEARCH_AREA_SIZE
-    assert kicas.length == KICAS_SEARCH_AREA_SIZE
+    assert kicas.width == nautical_miles(30)
+    assert kicas.length == nautical_miles(30)
 
 
 def test_manual_creation_allows_sea_center() -> None:
@@ -364,11 +367,13 @@ def test_manual_creation_rejects_non_search_area_role() -> None:
 
 def test_package_with_search_area_survives_pickle_roundtrip() -> None:
     # Search areas are free areas referenced directly by their packages, so
-    # the objective must travel with the package through the save.
+    # the objective must travel with the package through the save. Keep these
+    # legacy dimensions distinct from the new Recon default: loading a save
+    # must not silently resize its existing search areas.
     area = _search_area(
         center=Point(123456, -78901, None),  # type: ignore[arg-type]
         width=nautical_miles(100),
-        length=nautical_miles(100),
+        length=nautical_miles(50),
     )
     package = Package(area, Database[Flight]())
     restored = pickle.loads(pickle.dumps(package))
@@ -377,7 +382,7 @@ def test_package_with_search_area_survives_pickle_roundtrip() -> None:
     assert target.name == area.name
     assert target.position.x == pytest.approx(area.position.x)
     assert target.position.y == pytest.approx(area.position.y)
-    assert target.width == area.width
-    assert target.length == area.length
+    assert target.width == nautical_miles(100)
+    assert target.length == nautical_miles(50)
     assert target.role is FlightType.RECON
     assert list(target.mission_types(Player.BLUE)) == [FlightType.RECON]

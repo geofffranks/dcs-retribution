@@ -6,7 +6,10 @@ RADIOQUEUE = {
     New = function(_, frequency, modulation, name)
         local queue = { frequency = frequency, modulation = modulation, name = name }
         function queue:SetSenderUnitName(sender) self.sender = sender end
-        function queue:Start() end
+        function queue:Start(delay, interval)
+            self.start_delay = delay
+            self.start_interval = interval
+        end
         function queue:NewTransmission(file, duration, path, _, _, subtitle, subduration)
             transmissions[#transmissions + 1] = { file=file, duration=duration, path=path, subtitle=subtitle, subduration=subduration }
         end
@@ -16,6 +19,8 @@ RADIOQUEUE = {
 radio = { modulation = { AM = "AM" } }
 dofile(script)
 assert(recon_kicas_audio.configure(251, "Warden Relay"))
+assert(recon_kicas_audio._queue.start_delay == 1)
+assert(recon_kicas_audio._queue.start_interval == 0.01)
 
 local function assert_line(line, role, text)
     assert(line.role == role, "wrong role: " .. tostring(line.role))

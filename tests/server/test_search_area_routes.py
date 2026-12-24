@@ -52,7 +52,7 @@ def _qt(captured: list[Any]) -> Any:
 
 @pytest.mark.parametrize(
     ("role", "size_nm"),
-    [("Recon", 100), ("KICAS", 50)],
+    [("Recon", 50), ("KICAS", 30)],
 )
 def test_syria_golan_route_accepts_center_and_role_size(
     role: str, size_nm: int
@@ -121,7 +121,7 @@ def test_syria_route_rejects_genuinely_out_of_bounds_coordinate() -> None:
     assert captured == []
 
 
-def test_recon_role_creates_100nm_search_area(_stub_projection: None) -> None:
+def test_recon_role_creates_50nm_search_area(_stub_projection: None) -> None:
     captured: list[Any] = []
     new_search_area_package(
         NewSearchAreaPackage(role="Recon", lat=43.0, lng=43.0),
@@ -132,13 +132,13 @@ def test_recon_role_creates_100nm_search_area(_stub_projection: None) -> None:
     area = captured[0]
     assert isinstance(area, SearchArea)
     assert area.role is FlightType.RECON
-    assert area.width == nautical_miles(100)
-    assert area.length == nautical_miles(100)
+    assert area.width == nautical_miles(50)
+    assert area.length == nautical_miles(50)
     assert area.position.x == pytest.approx(43000)
     assert area.position.y == pytest.approx(43000)
 
 
-def test_kicas_role_creates_50nm_search_area(_stub_projection: None) -> None:
+def test_kicas_role_creates_30nm_search_area(_stub_projection: None) -> None:
     captured: list[Any] = []
     new_search_area_package(
         NewSearchAreaPackage(role="KICAS", lat=12.0, lng=-5.0),
@@ -149,8 +149,8 @@ def test_kicas_role_creates_50nm_search_area(_stub_projection: None) -> None:
     area = captured[0]
     assert isinstance(area, SearchArea)
     assert area.role is FlightType.KICAS
-    assert area.width == nautical_miles(50)
-    assert area.length == nautical_miles(50)
+    assert area.width == nautical_miles(30)
+    assert area.length == nautical_miles(30)
 
 
 def test_unknown_role_is_rejected(_stub_projection: None) -> None:
