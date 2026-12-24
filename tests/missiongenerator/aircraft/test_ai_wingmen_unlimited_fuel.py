@@ -166,6 +166,8 @@ def _mock_plan(waypoints: list[FlightWaypoint]) -> Any:
     plan.waypoints = waypoints
     plan.takeoff_time.return_value = NOW
     plan.tot_for_waypoint.return_value = None
+    plan.effective_tot_for_waypoint.return_value = None
+    plan.chained_tot_for_waypoint.return_value = None
     return plan
 
 
@@ -424,6 +426,12 @@ def test_ew_jamming_preserves_startup_fuel_and_nonfuel_tasks() -> None:
     member.loadout.has_weapon_of_type.return_value = False
 
     group = _configured_group(flight)
+    original_tasks = group.points[0].tasks.copy()
+    threat_index = next(
+        index
+        for index, task in enumerate(original_tasks)
+        if isinstance(task, OptReactOnThreat)
+    )
     configurator = object.__new__(FlightGroupConfigurator)
     configurator.flight = flight
     configurator.group = group
@@ -439,5 +447,44 @@ def test_ew_jamming_preserves_startup_fuel_and_nonfuel_tasks() -> None:
         threat_reactions[0].params["action"]["params"]["value"]
         == OptReactOnThreat.Values.PassiveDefense
     )
-    # Non-fuel options configured before the EW update are untouched.
+    # Only the existing threat reaction changes; every other task keeps its index.
+    assert len(tasks) == len(original_tasks)
+    assert tasks[threat_index] is threat_reactions[0]
+    assert tasks[threat_index] is not original_tasks[threat_index]
+    for index, original_task in enumerate(original_tasks):
+        if index != threat_index:
+            assert tasks[index] is original_task
     assert any(isinstance(task, OptRTBOnBingoFuel) for task in tasks)
+
+
+def test_ew_jamming_appends_threat_reaction_when_missing() -> None:
+    flight = _flight(client_count=1)
+    flight.flight_type = FlightType.TARCAP
+    settings = flight.coalition.game.settings
+    settings.plugin_option.side_effect = lambda key: key == "ewrj"
+    aircraft = flight.squadron.aircraft
+    aircraft.has_built_in_ecm = False
+    aircraft.has_built_in_jamming = False
+    member = MagicMock()
+    member.is_player = True
+    member.loadout.has_weapon_of_type.return_value = False
+
+    group = _configured_group(flight)
+    sentinel_tasks = [Task("first"), Task("second")]
+    group.points[0].tasks[:] = sentinel_tasks
+    configurator = object.__new__(FlightGroupConfigurator)
+    configurator.flight = flight
+    configurator.group = group
+    configurator.mission = MagicMock()
+    configurator.handle_ew_jamming(member, MagicMock(name="Pilot 1"))
+
+    tasks: list[Task] = group.points[0].tasks
+    assert len(tasks) == len(sentinel_tasks) + 1
+    assert all(tasks[index] is task for index, task in enumerate(sentinel_tasks))
+    threat_reactions = [task for task in tasks if isinstance(task, OptReactOnThreat)]
+    assert len(threat_reactions) == 1
+    assert tasks[-1] is threat_reactions[0]
+    assert (
+        threat_reactions[0].params["action"]["params"]["value"]
+        == OptReactOnThreat.Values.PassiveDefense
+    )

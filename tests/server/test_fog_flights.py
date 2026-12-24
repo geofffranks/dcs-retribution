@@ -67,7 +67,7 @@ def _flight(game: Any, *, known: bool, moved: bool = False) -> Any:
         flight_plan=SimpleNamespace(
             waypoints=[waypoint],
             takeoff_time=lambda: datetime(2020, 1, 1),
-            tot_for_waypoint=lambda _waypoint: None,
+            effective_tot_for_waypoint=lambda _waypoint: None,
             depart_time_for_waypoint=lambda _waypoint: None,
         ),
         state=SimpleNamespace(),
@@ -154,7 +154,7 @@ def test_hidden_divert_hides_red_route_but_known_divert_is_serialized(
         flight_plan=SimpleNamespace(
             waypoints=[initial, divert_waypoint],
             takeoff_time=lambda: datetime(2020, 1, 1),
-            tot_for_waypoint=lambda _waypoint: None,
+            effective_tot_for_waypoint=lambda _waypoint: None,
             depart_time_for_waypoint=lambda _waypoint: None,
         ),
         state=SimpleNamespace(),
