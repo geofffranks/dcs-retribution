@@ -136,7 +136,6 @@ class ReportingMetadataGenerator:
         self.sites: dict[UUID, SiteMetadata] = {}
         self.flights: list[FlightMetadata] = []
         self.targeted_flights: list[FlightMetadata] = []
-        self.frequency = mission_data.recon_kicas_frequency
 
     def generate(self) -> None:
         self._collect_sites()
@@ -276,13 +275,6 @@ class ReportingMetadataGenerator:
     def add_to(self, lua_data: LuaItem) -> None:
         """Append the ``ReconReporting`` item to the mission's Lua data."""
         root = lua_data.add_item("ReconReporting")
-        if self.frequency is not None:
-            root.add_key_value("audioFrequency", str(self.frequency.mhz))
-            if self.mission_data.warden_relay_unit_name:
-                root.add_key_value(
-                    "audioUnitName", self.mission_data.warden_relay_unit_name
-                )
-
         sites = root.add_item("Sites")
         for site in self.sites.values():
             site_item = sites.add_item()

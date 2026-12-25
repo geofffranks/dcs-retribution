@@ -36,8 +36,6 @@ local function load_runtime(extra_flights, targeted_flights)
                 } },
             },
             TargetedFlights = {},
-            audioFrequency = "251",
-            audioUnitName = "Warden",
         },
     }
     for _, flight in ipairs(extra_flights or {}) do
@@ -94,12 +92,17 @@ local client_one = recon_reporting._flights[41].clients["Pilot One"]
 local client_two = recon_reporting._flights[41].clients["Pilot Two"]
 recon_reporting.poll()
 
--- One persistent root per flight and explicit occupied client-slot labels.
+-- One persistent root per flight and callsign-only occupied client-slot labels.
 assert(#env.roots(41) == 1 and env.roots(41)[1].label == "Warden Intel")
 assert(#env.roots(42) == 1, "each flight owns exactly one Warden root")
 local slots = env.submenus(41, "Warden Intel")
-assert(#slots == 2 and slots[1].label == "Red One (Pilot One)"
-    and slots[2].label == "Red Two (Pilot Two)")
+assert(#slots == 2 and slots[1].label == "Red One"
+    and slots[2].label == "Red Two", "client labels must contain callsigns only")
+env.assert_message("To check in, select F10 → Warden Intel → Red One → Check in with Warden.",
+    { "Pilot One" })
+env.assert_no_message("To check in, select F10 → Warden Intel → Red Two")
+env.assert_no_radio_instructions()
+assert(env.find_command(41, "Red One", "Check in with Warden"), "check-in prompt missing")
 assert(env.find_command(41, "Red One", "Report nearest enemy units (3)"),
     "nearest seed must include units within 5 NM of the seed, including another site")
 assert(not env.find_command(41, "Red One", "SA-8")
@@ -134,6 +137,7 @@ assert(not client_one.contacts["Far"])
 local stale_report = env.find_command(41, "Red One", "Report nearest")
 local report_callback = stale_report.fn
 local callback_sites = {}
+local callback_replies = {}
 recon_reporting.register_callbacks({
     on_report_submitted = function(group_id, _, site_uuid, observed, identified, unit_name)
         callback_sites[#callback_sites + 1] = {
@@ -141,12 +145,36 @@ recon_reporting.register_callbacks({
             observed = observed, identified = identified,
         }
     end,
+    on_report_response = function(_, site_uuid, _, _, reply, unit_name)
+        callback_replies[#callback_replies + 1] = {
+            site = site_uuid, unit = unit_name, reply = reply,
+        }
+    end,
 })
+local report_message_start = #env.messages + 1
 report_callback()
+local alpha_report_message = env.assert_message("Warden – Red One – Contact Alpha at",
+    { "Pilot One" }, report_message_start)
+assert(string.find(alpha_report_message.text, "\nRed One – Warden – Report received.", 1, true),
+    "report reply was not included in the targeted text")
+env.assert_message("Warden – Red One – Contact Cross at", { "Pilot One" }, report_message_start)
+assert(#env.find_messages("Red One – Warden –", report_message_start) == 2,
+    "each submitted site should emit one targeted report/reply message")
+env.assert_no_message("Red Two – Warden", report_message_start)
+env.assert_no_radio_instructions(report_message_start)
 assert(client_one.submitted["Alpha"] and client_one.submitted["Beta"]
     and client_one.submitted["Cross"] and not client_one.submitted["Chain"],
     "cluster chained beyond 5 NM from its seed")
 assert(not client_two.submitted["Alpha"], "submission leaked to another client")
+assert(#callback_replies == 2, "report response callback count incorrect")
+local report_messages = env.find_messages("Warden – Red One – Contact", report_message_start)
+assert(#report_messages == 2, "expected two targeted report messages")
+for index, callback_reply in ipairs(callback_replies) do
+    assert(callback_reply.unit == "Pilot One", "report reply targeted wrong callback client")
+    local displayed_reply = callback_reply.reply
+    assert(string.find(report_messages[index].text, "\n" .. displayed_reply, 1, true),
+        "callback and displayed report replies differ")
+end
 assert(#callback_sites == 2 and callback_sites[1].site == SITE_A
     and callback_sites[2].site == SITE_B, "cross-site callback count/order incorrect")
 assert(callback_sites[1].observed["Alpha"] and callback_sites[1].observed["Beta"]
@@ -325,13 +353,19 @@ env.units["Pilot One"]._player = nil
 recon_reporting.poll()
 env.units["Pilot One"]._player = "One"
 recon_reporting.poll()
-local checkin_audio = #env.audio
+local checkin_message_start = #env.messages + 1
 stale_checkin()
-assert(not rejoin_client.checked_in and #env.audio == checkin_audio,
-    "pre-departure check-in fired after rejoin")
+assert(not rejoin_client.checked_in, "pre-departure check-in fired after rejoin")
+env.assert_no_message("Checking in for recon mission", checkin_message_start)
 assert(env.find_command(41, "Red One", "Check in with Warden")).fn()
-assert(rejoin_client.checked_in and #env.audio == checkin_audio + 1,
-    "current-occupancy check-in was rejected")
+assert(rejoin_client.checked_in, "current-occupancy check-in was rejected")
+env.assert_message("Warden – Red One – Checking in for recon mission site-a.",
+    { "Pilot One" }, checkin_message_start)
+env.assert_message("Red One – Warden – Cleared to proceed with mission as fragged. Happy hunting.",
+    { "Pilot One" }, checkin_message_start)
+assert(#env.find_messages("Checking in for recon mission", checkin_message_start) == 1,
+    "current check-in should emit exactly one targeted exchange")
+env.assert_no_radio_instructions(checkin_message_start)
 
 -- A previously offered contact remains submittable after its object disappears;
 -- export uses the captured position without inventing alive or health values.
@@ -454,17 +488,16 @@ assert(reentered and #env.roots(41) == 1 and #env.submenus(41, "Warden Intel") =
 assert(env.find_command(41, "Red One", "Report nearest"),
     "reentrant refresh lost the next report offer")
 
--- Native HUD prompts address only the client at waypoint 2 and are not repeated.
+-- Native text prompts address only the client at waypoint 2 and are not repeated.
 env = load_runtime()
 env.units["Pilot Two"]._point = { x = 40000, y = 0, z = 40000 }
 recon_reporting.poll()
 assert(#env.messages == 1 and env.messages[1].unit_id == 1
-    and string.find(env.messages[1].text, "Red One (Pilot One)", 1, true)
-    and string.find(env.messages[1].text, "Check in with Warden", 1, true),
-    "waypoint prompt was not addressed to the occupying client")
-local hud_prompt_count = #env.messages
+    and env.messages[1].text == "To check in, select F10 → Warden Intel → Red One → Check in with Warden.",
+    "waypoint prompt was not addressed to the occupying client with callsign-only copy")
+local text_prompt_count = #env.messages
 recon_reporting.poll()
-assert(#env.messages == hud_prompt_count, "waypoint prompt repeated on an unchanged poll")
+assert(#env.messages == text_prompt_count, "waypoint prompt repeated on an unchanged poll")
 
 -- The native one-shot scheduler reschedules after normal and failed polls.
 env = load_runtime()
@@ -682,13 +715,17 @@ recon_reporting.poll()
 local unknown_client = recon_reporting._flights[41].clients["Pilot One"]
 assert(unknown_client.contacts["Cross"] and not unknown_client.identified["Cross"],
     "AI-only contact did not remain unidentified")
-local unknown_hud_before = #env.messages
+local unknown_message_start = #env.messages + 1
 report_for(env, 41, "Red One")
+local unknown_message = env.assert_message("Warden – Red One – Contact Cross at AB04.",
+    { "Pilot One" }, unknown_message_start)
 local unknown_export = recon_reporting.export()
 local unknown_report = assert(export_report(unknown_export, SITE_B))
 assert(unknown_response and string.find(unknown_response.line, "Cross at AB04.", 1, true)
-    and unknown_response.unit == "Pilot One" and #env.messages == unknown_hud_before,
-    "unknown per-client response did not use AB04 without HUD dialogue")
+    and unknown_response.unit == "Pilot One" and #env.messages == unknown_message_start
+    and unknown_message.text == "Warden – Red One – Contact Cross at AB04.\n"
+        .. "Red One – Warden – Report received.",
+    "unknown per-client response did not emit the exact targeted AB04 text")
 assert(exported_unit(unknown_report, "Cross").type == "unknown"
     and unknown_report.x == 9000 and unknown_report.z == 8000 and unknown_report.time == 100,
     "AI-unknown wire report gained an identity or incorrect coordinates/time")
@@ -744,7 +781,7 @@ local wire_upgraded = {
     response = upgraded_response,
 }
 
--- Check-in is per occupied client: one radio exchange, no HUD dialogue, and a
+-- Check-in is per occupied client: one targeted two-line text exchange, and a
 -- duplicate current click is a no-op. The root survives an empty command list.
 env = load_runtime()
 only_player(env)
@@ -755,36 +792,37 @@ recon_reporting.poll()
 local checkin_client = recon_reporting._flights[41].clients["Pilot One"]
 local checkin_command = assert(env.find_command(41, "Red One", "Check in with Warden"))
 local checkin_root_after_contacts = #env.roots(41) == 1
-local checkin_hud_after_prompt = #env.messages
-local checkin_audio_before = #env.audio
+local checkin_text_after_prompt = #env.messages
+local checkin_message_start = checkin_text_after_prompt + 1
 checkin_command.fn()
 local checkin_labels_after = env.labels(41, "Red One")
 local checkin_root_after = #env.roots(41) == 1
-local checkin_hud_after = #env.messages
-local checkin_audio_after = #env.audio
+local checkin_text_after = #env.messages
+local checkin_message = env.assert_message("Warden – Red One – Checking in for recon mission site-a.",
+    { "Pilot One" }, checkin_message_start, 20)
+assert(checkin_client.checked_in and checkin_text_after == checkin_text_after_prompt + 1
+    and checkin_message.text == "Warden – Red One – Checking in for recon mission site-a.\n"
+        .. "Red One – Warden – Cleared to proceed with mission as fragged. Happy hunting."
+    and not env.find_command(41, "Red One", "Check in with Warden")
+    and #checkin_labels_after == 1
+    and string.find(checkin_labels_after[1], "Report nearest", 1, true),
+    "check-in did not emit one targeted exchange and remove only its own command")
 checkin_command.fn()
-local checkin_duplicate_audio_delta = #env.audio - checkin_audio_after
-local checkin_duplicate_hud_delta = #env.messages - checkin_hud_after
-assert(checkin_client.checked_in and checkin_audio_after == checkin_audio_before + 1
-    and checkin_hud_after == checkin_hud_after_prompt and #checkin_labels_after == 1
-    and string.find(checkin_labels_after[1], "Report nearest", 1, true)
-    and checkin_duplicate_audio_delta == 0 and checkin_duplicate_hud_delta == 0,
-    "check-in duplicated audio/HUD or did not remove only its own command")
+local checkin_duplicate_text_delta = #env.messages - checkin_text_after
+assert(checkin_duplicate_text_delta == 0, "duplicate check-in emitted text")
 report_for(env, 41, "Red One")
 local checkin_labels_after_submit = env.labels(41, "Red One")
 local checkin_root_after_submit = #env.roots(41) == 1
 local checkin_additions_before = #env.additions
 local checkin_removals_before = #env.removals
-local checkin_audio_before_repoll = #env.audio
-local checkin_hud_before_repoll = #env.messages
+local checkin_text_before_repoll = #env.messages
 recon_reporting.poll()
 local checkin_poll_churn = (#env.additions - checkin_additions_before)
     + (#env.removals - checkin_removals_before)
 assert(#checkin_labels_after_submit == 0 and checkin_root_after_contacts
     and checkin_root_after and checkin_root_after_submit and #env.roots(41) == 1
-    and checkin_poll_churn == 0 and #env.audio == checkin_audio_before_repoll
-    and #env.messages == checkin_hud_before_repoll,
-    "occupied empty client menu did not persist without poll churn")
+    and checkin_poll_churn == 0 and #env.messages == checkin_text_before_repoll,
+    "occupied empty client menu did not persist without poll churn or repeated text")
 local checkin = {
     root_after_contacts = checkin_root_after_contacts,
     root_after_checkin = checkin_root_after,
@@ -792,16 +830,20 @@ local checkin = {
     root_after_repoll = #env.roots(41) == 1,
     labels_after_checkin = checkin_labels_after,
     labels_after_submit = checkin_labels_after_submit,
-    audio_delta = checkin_audio_after - checkin_audio_before,
-    duplicate_audio_delta = checkin_duplicate_audio_delta,
-    hud_after_prompt = checkin_hud_after_prompt,
-    hud_after_checkin = checkin_hud_after,
-    duplicate_hud_delta = checkin_duplicate_hud_delta,
+    text = checkin_message.text,
+    unit_name = checkin_message.unit_name,
+    display_time = checkin_message.display_time,
+    text_delta = checkin_text_after - checkin_text_after_prompt,
+    duplicate_text_delta = checkin_duplicate_text_delta,
+    text_after_prompt = checkin_text_after_prompt,
+    text_after_checkin = checkin_text_after,
+    text_before_repoll = checkin_text_before_repoll,
+    text_after_repoll = #env.messages,
     poll_churn = checkin_poll_churn,
 }
 
 -- Waypoint 2 includes the exact 3 NM boundary, addresses only the current
--- client, uses frequency-specific per-client F10 copy, and displays for 20 s.
+-- client, uses callsign-only F10 copy, and displays for 20 s.
 env = load_runtime()
 only_player(env)
 move_contacts_far(env)
@@ -812,32 +854,45 @@ env.units["Pilot One"]._point = { x = 3 * NM, y = 0, z = 0 }
 recon_reporting.poll()
 local waypoint_boundary_message = env.messages[#env.messages]
 local waypoint_boundary_labels = env.labels(41, "Red One")
+local waypoint_boundary_slots = env.submenus(41, "Warden Intel")
 local waypoint_boundary_messages = #env.messages
 assert(waypoint_outside_messages == 0 and waypoint_boundary_messages == 1
     and waypoint_boundary_message.unit_id == 1 and waypoint_boundary_message.display_time == 20,
     "waypoint prompt missed the exact 3 NM boundary, client, or duration")
-assert(waypoint_boundary_message.text == "Tune your radio to Warden on 251 MHz AM. To check in, select F10 → Warden Intel → Red One (Pilot One) → Check in with Warden.",
-    "waypoint prompt copy did not include frequency and per-client F10 path")
-assert(#waypoint_boundary_labels == 1 and waypoint_boundary_labels[1] == "Check in with Warden",
-    "waypoint prompt did not leave check-in available in F10")
+assert(waypoint_boundary_message.text == "To check in, select F10 → Warden Intel → Red One → Check in with Warden.",
+    "waypoint prompt copy did not use the exact callsign-only F10 path")
+assert(#waypoint_boundary_labels == 1 and waypoint_boundary_labels[1] == "Check in with Warden"
+    and #waypoint_boundary_slots == 1 and waypoint_boundary_slots[1].label == "Red One",
+    "waypoint prompt did not preserve callsign-only labels and check-in in F10")
+env.assert_no_radio_instructions()
 for _, x in ipairs({ 3 * NM - 1, 3 * NM + 1, 3 * NM - 1, 3 * NM + 1 }) do
     env.units["Pilot One"]._point = { x = x, y = 0, z = 0 }
     recon_reporting.poll()
 end
 local waypoint_repeated_messages = #env.messages
+local waypoint_checkin_start = #env.messages + 1
 assert(env.find_command(41, "Red One", "Check in with Warden")).fn()
+local waypoint_checkin_message = env.assert_message(
+    "Warden – Red One – Checking in for recon mission site-a.",
+    { "Pilot One" }, waypoint_checkin_start, 20)
 local waypoint_checked_in_labels = env.labels(41, "Red One")
 assert(waypoint_repeated_messages == 1 and #waypoint_checked_in_labels == 0
-    and #env.messages == 1, "waypoint prompt repeated or checked-in command remained")
+    and #env.messages == waypoint_repeated_messages + 1
+    and waypoint_checkin_message.text == "Warden – Red One – Checking in for recon mission site-a.\n"
+        .. "Red One – Warden – Cleared to proceed with mission as fragged. Happy hunting.",
+    "waypoint prompt repeated or check-in did not emit one exchange and remove its command")
 local waypoint = {
     outside_messages = waypoint_outside_messages,
     boundary_messages = waypoint_boundary_messages,
     boundary_text = waypoint_boundary_message.text,
     boundary_labels = waypoint_boundary_labels,
+    boundary_slot_label = waypoint_boundary_slots[1].label,
     boundary_unit_id = waypoint_boundary_message.unit_id,
     prompt_player_unit_id = env.units["Pilot One"]:getID(),
     boundary_display_time = waypoint_boundary_message.display_time,
     repeated_messages = waypoint_repeated_messages,
+    checked_in_messages = #env.messages,
+    checkin_text = waypoint_checkin_message.text,
     checked_in_labels = waypoint_checked_in_labels,
 }
 

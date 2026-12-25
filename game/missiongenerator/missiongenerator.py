@@ -10,14 +10,12 @@ from dcs import Mission, Point
 from dcs.coalition import Coalition
 from dcs.countries import country_dict
 from dcs.point import MovingPoint
-from dcs.task import OptReactOnThreat, SetImmortalCommand, SetInvisibleCommand
+from dcs.task import OptReactOnThreat
 from dcs.terrain import Airport
 from dcs.unit import Static
 from dcs.unitgroup import Group
-from dcs.vehicles import Unarmed
 
 from game.atcdata import AtcData
-from game.ato.flighttype import FlightType
 from game.dcs.beacons import Beacons
 from game.dcs.helpers import unit_type_from_name
 from game.missiongenerator.aircraft.aircraftgenerator import (
@@ -348,15 +346,6 @@ class MissionGenerator:
         aircraft_generator.spawn_unused_aircraft()
 
         self.mission_data.flights = aircraft_generator.flights
-        if any(
-            flight.friendly.is_blue
-            and flight.client_units
-            and flight.flight_type in {FlightType.RECON, FlightType.KICAS}
-            for flight in aircraft_generator.flights
-        ):
-            self.mission_data.recon_kicas_frequency = self.radio_registry.alloc_uhf()
-            self.create_warden_relay()
-
         for flight in aircraft_generator.flights:
             if not flight.client_units:
                 continue
@@ -364,34 +353,6 @@ class MissionGenerator:
 
         if self.game.settings.plugins.get("ewrj"):
             self._configure_react_to_threat_for_ew_jamming_packages(aircraft_generator)
-
-    def create_warden_relay(self) -> None:
-        """Create the one stationary Warden sender for this mission, if land exists."""
-        # Use friendly control-point land only. Aircraft starts may be airborne,
-        # over water, or otherwise unsuitable and must not determine relay placement.
-        candidates = [
-            control_point.position
-            for control_point in self.game.theater.controlpoints
-            if control_point.captured.is_blue
-        ]
-        for candidate in candidates:
-            if not self.game.theater.is_on_land(candidate):
-                continue
-            group = self.mission.vehicle_group(
-                self.p_country,
-                "Warden Radio Relay",
-                Unarmed.M_818,
-                position=candidate,
-                group_size=1,
-            )
-            group.units[0].name = "Warden Radio Relay"
-            group.points[0].tasks.append(SetInvisibleCommand(True))
-            group.points[0].tasks.append(SetImmortalCommand(True))
-            self.mission_data.warden_relay_unit_name = group.units[0].name
-            return
-        logging.warning(
-            "No valid friendly land position for Warden relay; radio audio is disabled"
-        )
 
     def _live_unit_positions(self) -> list[tuple[float, float]]:
         # World (x, z) of every live unit already spawned (TGO SAM/BAI, FARP depots,
@@ -478,8 +439,6 @@ class MissionGenerator:
             BriefingGenerator(self.mission, self.game),
         ]
         for gen in gens:
-            if mission_data.recon_kicas_frequency is not None:
-                gen.add_comm("Warden (Recon/KICAS)", mission_data.recon_kicas_frequency)
             for dynamic_runway in mission_data.runways:
                 gen.add_dynamic_runway(dynamic_runway)
 

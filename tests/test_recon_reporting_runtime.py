@@ -188,10 +188,16 @@ def test_checkin_duplicate_suppression_and_empty_root_persistence(
     harness_output: dict[str, Any],
 ) -> None:
     checkin = harness_output["checkin"]
-    assert checkin["audio_delta"] == 1
-    assert checkin["duplicate_audio_delta"] == 0
-    assert checkin["hud_after_checkin"] == checkin["hud_after_prompt"]
-    assert checkin["duplicate_hud_delta"] == 0
+    assert checkin["text"] == (
+        "Warden – Red One – Checking in for recon mission site-a.\n"
+        "Red One – Warden – Cleared to proceed with mission as fragged. Happy hunting."
+    )
+    assert checkin["unit_name"] == "Pilot One"
+    assert checkin["display_time"] == 20
+    assert checkin["text_delta"] == 1
+    assert checkin["duplicate_text_delta"] == 0
+    assert checkin["text_after_checkin"] == checkin["text_after_prompt"] + 1
+    assert checkin["text_after_repoll"] == checkin["text_before_repoll"]
     assert checkin["labels_after_checkin"] == ["Report nearest enemy units (2)"]
     assert checkin["labels_after_submit"] in ([], {})
     assert all(
@@ -214,10 +220,15 @@ def test_waypoint_prompt_boundary_copy_duration_and_f10(
     assert waypoint["boundary_messages"] == 1
     assert waypoint["repeated_messages"] == 1
     assert waypoint["boundary_text"] == (
-        "Tune your radio to Warden on 251 MHz AM. To check in, select "
-        "F10 → Warden Intel → Red One (Pilot One) → Check in with Warden."
+        "To check in, select F10 → Warden Intel → Red One → Check in with Warden."
     )
     assert waypoint["boundary_labels"] == ["Check in with Warden"]
+    assert waypoint["boundary_slot_label"] == "Red One"
     assert waypoint["checked_in_labels"] in ([], {})
+    assert waypoint["checked_in_messages"] == 2
+    assert waypoint["checkin_text"] == (
+        "Warden – Red One – Checking in for recon mission site-a.\n"
+        "Red One – Warden – Cleared to proceed with mission as fragged. Happy hunting."
+    )
     assert waypoint["boundary_unit_id"] == waypoint["prompt_player_unit_id"]
     assert waypoint["boundary_display_time"] == 20

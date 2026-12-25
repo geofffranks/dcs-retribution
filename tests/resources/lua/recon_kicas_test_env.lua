@@ -13,7 +13,6 @@ function M.create_environment()
         tasks = {},
         flags = {},
         messages = {},
-        audio = {},
         scheduled = {},
         now = 100,
         visible = true,
@@ -105,8 +104,13 @@ function M.create_environment()
     trigger = { action = {
         setUserFlag = function(name, value) env.flags[name] = value end,
         outTextForUnit = function(unit_id, text, display_time)
+            local unit_name
+            for name, unit in pairs(env.units) do
+                if unit._id == unit_id then unit_name = name break end
+            end
             env.messages[#env.messages + 1] = {
-                unit_id = unit_id, text = text, display_time = display_time,
+                unit_id = unit_id, unit_name = unit_name, text = text,
+                display_time = display_time,
             }
         end,
     } }
@@ -266,40 +270,62 @@ function M.create_environment()
         end
     end
 
-    radio = { modulation = { AM = "AM" } }
+    function env.find_messages(fragment, start_index)
+        local matches = {}
+        for index = start_index or 1, #env.messages do
+            local message = env.messages[index]
+            if type(message.text) == "string"
+                and string.find(message.text, fragment, 1, true) then
+                matches[#matches + 1] = message
+            end
+        end
+        return matches
+    end
+
+    function env.assert_message(fragment, unit_names, start_index, display_time)
+        local matches = env.find_messages(fragment, start_index)
+        assert(#matches == #unit_names,
+            "expected one message per recipient containing: " .. fragment)
+        local expected_units = {}
+        for _, unit_name in ipairs(unit_names) do expected_units[unit_name] = true end
+        local actual_units = {}
+        for _, message in ipairs(matches) do
+            assert(message.display_time == (display_time or 20),
+                "unexpected display time for message containing: " .. fragment)
+            assert(expected_units[message.unit_name],
+                "message containing " .. fragment .. " targeted unexpected unit "
+                    .. tostring(message.unit_name))
+            assert(not actual_units[message.unit_name],
+                "message containing " .. fragment .. " duplicated recipient "
+                    .. tostring(message.unit_name))
+            actual_units[message.unit_name] = true
+            assert(not string.find(message.text, "Tune your radio", 1, true)
+                and not string.find(message.text, "MHz AM", 1, true),
+                "message contains radio tuning instructions: " .. message.text)
+        end
+        for unit_name in pairs(expected_units) do
+            assert(actual_units[unit_name],
+                "message containing " .. fragment .. " omitted recipient " .. unit_name)
+        end
+        return matches[#matches]
+    end
+
+    function env.assert_no_message(fragment, start_index)
+        local matches = env.find_messages(fragment, start_index)
+        assert(#matches == 0, "unexpected message containing: " .. fragment
+            .. (matches[1] and ("\n" .. matches[1].text) or ""))
+    end
+
+    function env.assert_no_radio_instructions(start_index)
+        env.assert_no_message("Tune your radio", start_index)
+        env.assert_no_message("MHz AM", start_index)
+    end
+
     COORDINATE = {
         NewFromVec2 = function(_, point)
             return { ToStringMGRS = function()
                 return "MGRS 38T AB " .. string.format("%05d", math.floor(point.x)) .. " 00000"
             end }
-        end,
-    }
-    recon_kicas_audio = {
-        configure = function() return true end,
-        exchange = function(first, second)
-            env.audio[#env.audio + 1] = { first = first, second = second }
-            return true
-        end,
-        checkin_lines = function(callsign)
-            return { role = "aircraft", text = "checkin " .. callsign, fragments = { "checkin" } },
-                { role = "warden", text = "copy", fragments = { "copy" } }
-        end,
-        report_lines = function(callsign, _, unit_name, _, decision)
-            return { role = "aircraft", text = unit_name, fragments = { "contact" } },
-                { role = "warden", text = decision and "clearance?" or "received",
-                    fragments = { "copy" } }
-        end,
-        clearance_lines = function(callsign, affirmative)
-            return { role = "aircraft", text = callsign, fragments = { affirmative and "yes" or "no" } },
-                { role = "warden", text = "clearance", fragments = { "copy" } }
-        end,
-        destruction_lines = function(callsign)
-            return { role = "aircraft", text = "destroyed " .. callsign, fragments = { "destroyed" } },
-                { role = "warden", text = "good work", fragments = { "copy" } }
-        end,
-        collateral_lines = function(flight, callsign)
-            return { role = "aircraft", text = flight .. callsign, fragments = { "abort" } },
-                { role = "warden", text = "copy", fragments = { "copy" } }
         end,
     }
     return env

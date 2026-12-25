@@ -37,5 +37,5 @@ def test_kicas_state_transitions_and_task_safety(interpreter: str) -> None:
         result.returncode == 0
     ), f"KICAS Lua harness failed:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     assert "KICAS-ISOLATION-OK" in result.stdout
-    assert "KICAS-AUDIO-IDENTITY-OK" in result.stdout
+    assert "KICAS-TEXT-IDENTITY-OK" in result.stdout
     assert "KICAS-HARNESS-OK" in result.stdout

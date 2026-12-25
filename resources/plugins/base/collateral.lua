@@ -250,8 +250,8 @@ function collateral.writer()
     return { results = collateral.results() }
 end
 
--- Collateral shares the reporting runtime's existing 10-second poll. Audio and
--- text use the active KICAS flight only; unknown ownership never earns blame.
+-- Collateral shares the reporting runtime's existing 10-second poll. Text uses
+-- the active KICAS flight only; unknown ownership never earns blame.
 if type(recon_reporting) == "table"
     and type(recon_reporting.register_callbacks) == "function" then
     local metadata = dcsRetribution and dcsRetribution.Collateral

@@ -19,6 +19,7 @@ RECON_VISUAL_RANGE_IN_METERS = 10 * 1852
 RECON_REPORT_RANGE_IN_METERS = 10 * 1852
 RECON_CLUSTER_RADIUS_IN_METERS = 5 * 1852
 RECON_WAYPOINT2_PROMPT_RADIUS_IN_METERS = 3 * 1852
+RECON_TEXT_DISPLAY_TIME_IN_SECONDS = 20
 
 recon_reporting = {
     _flights = {},
@@ -77,17 +78,6 @@ for _, site in ipairs(sorted_metadata(dcsRetribution.ReconReporting.Sites, "uuid
     end
 end
 
-local warden_radio_available = false
-if recon_kicas_audio and type(recon_kicas_audio.configure) == "function" then
-    local metadata = dcsRetribution.ReconReporting
-    local frequency = tonumber(metadata.audioFrequency)
-    local sender = metadata.audioUnitName
-    if frequency and type(sender) == "string" then
-        local ok, configured = pcall(recon_kicas_audio.configure, frequency, sender)
-        warden_radio_available = ok and configured == true
-    end
-end
-
 -- DCS helpers -----------------------------------------------------------------
 
 local function existing_object(get_by_name, name)
@@ -101,6 +91,25 @@ end
 
 local function unit_by_name(name)
     return existing_object(Unit and Unit.getByName, name)
+end
+
+local function show_text(unit_names, first_line, second_line)
+    if #unit_names == 0 or not (trigger and trigger.action
+        and trigger.action.outTextForUnit) then
+        return
+    end
+    local text = first_line
+    if type(second_line) == "string" and second_line ~= "" then
+        text = text .. "\n" .. second_line
+    end
+    for _, unit_name in ipairs(unit_names) do
+        local unit = unit_by_name(unit_name)
+        local unit_id = unit and unit.getID and unit:getID()
+        if unit_id then
+            pcall(trigger.action.outTextForUnit, unit_id, text,
+                RECON_TEXT_DISPLAY_TIME_IN_SECONDS, false)
+        end
+    end
 end
 
 local function reportable_object_by_name(name)
@@ -155,7 +164,7 @@ end
 local function client_label(client)
     local callsign = client.member.callsign
     if type(callsign) == "string" and callsign ~= "" then
-        return callsign .. " (" .. client.unit_name .. ")"
+        return callsign
     end
     return client.unit_name
 end
@@ -506,8 +515,7 @@ local function client_menu_entries(flight, client, aircraft_point)
         return entries
     end
 
-    if warden_radio_available and not client.checked_in
-        and (client.prompted or next(client.contacts) ~= nil) then
+    if not client.checked_in and (client.prompted or next(client.contacts) ~= nil) then
         entries[#entries + 1] = {
             order = 10,
             key = "checkin",
@@ -597,66 +605,6 @@ local function rebuild_flight_menus(flight)
     end
 end
 
--- Check-in ---------------------------------------------------------------------
-
-function recon_reporting.check_in(group_id, unit_name)
-    local flight = state._flights[tonumber(group_id)]
-    if not flight then return end
-    local client = valid_client(flight, unit_name)
-    if not client or client.checked_in or not warden_radio_available then return end
-    if not (recon_kicas_audio and type(recon_kicas_audio.exchange) == "function"
-        and type(recon_kicas_audio.checkin_lines) == "function") then
-        return
-    end
-
-    local sector = flight.target or ""
-    if flight.search_center_x and flight.search_center_z and COORDINATE
-        and type(COORDINATE.NewFromVec2) == "function" then
-        local ok, coordinate = pcall(COORDINATE.NewFromVec2, COORDINATE,
-            { x = flight.search_center_x, y = flight.search_center_z })
-        if ok and coordinate and type(coordinate.ToStringMGRS) == "function" then
-            local ok_mgrs, text = pcall(coordinate.ToStringMGRS, coordinate, { MGRS_Accuracy = 5 })
-            if ok_mgrs and type(text) == "string" then
-                local _, square = string.match(text, "MGRS%s+(%S+)%s+(%S+)")
-                sector = square or sector
-            end
-        end
-    end
-    local callsign = client.member.callsign or flight.aircraft_callsign
-    local first, second = recon_kicas_audio.checkin_lines(callsign, flight.name, sector)
-    local ok, accepted = pcall(recon_kicas_audio.exchange, first, second)
-    if not ok or accepted ~= true then return end
-    client.checked_in = true
-    rebuild_flight_menus(flight)
-end
-
-local function prompt_check_in(flight, client)
-    if not warden_radio_available or client.prompted or client.checked_in then return end
-    client.prompted = true
-    if not (trigger and trigger.action and trigger.action.outTextForUnit) then return end
-    local unit = unit_by_name(client.unit_name)
-    local unit_id = unit and unit.getID and unit:getID()
-    if unit_id then
-        pcall(trigger.action.outTextForUnit, unit_id,
-            "Tune your radio to Warden on " .. tostring(flight.frequency or "")
-                .. " MHz AM. To check in, select F10 → Warden Intel → "
-                .. client_label(client) .. " → Check in with Warden.",
-            20, false)
-    end
-end
-
-local function update_waypoint2_presence(flight, client, point)
-    if not point or flight.waypoint2_x == nil or flight.waypoint2_z == nil
-        or client.prompted or client.checked_in then
-        return
-    end
-    if distance_in_meters(point,
-        { x = flight.waypoint2_x, z = flight.waypoint2_z })
-        <= RECON_WAYPOINT2_PROMPT_RADIUS_IN_METERS then
-        prompt_check_in(flight, client)
-    end
-end
-
 -- Reporting and export ---------------------------------------------------------
 
 local function site_position(site_uuid, fallback)
@@ -683,6 +631,50 @@ local function mgrs_fields(point)
     return square, string.sub(easting .. "00", 1, 2), zone
 end
 
+-- Check-in ---------------------------------------------------------------------
+
+function recon_reporting.check_in(group_id, unit_name)
+    local flight = state._flights[tonumber(group_id)]
+    if not flight then return end
+    local client = valid_client(flight, unit_name)
+    if not client or client.checked_in then return end
+
+    local sector = flight.target or ""
+    if flight.search_center_x and flight.search_center_z then
+        local square = mgrs_fields({
+            x = flight.search_center_x,
+            z = flight.search_center_z,
+        })
+        sector = square or sector
+    end
+    local callsign = client.member.callsign or flight.aircraft_callsign
+    show_text({ client.unit_name },
+        "Warden – " .. callsign .. " – Checking in for recon mission " .. sector .. ".",
+        callsign .. " – Warden – Cleared to proceed with mission as fragged. Happy hunting.")
+    client.checked_in = true
+    rebuild_flight_menus(flight)
+end
+
+local function prompt_check_in(flight, client)
+    if client.prompted or client.checked_in then return end
+    client.prompted = true
+    show_text({ client.unit_name },
+        "To check in, select F10 → Warden Intel → "
+            .. client_label(client) .. " → Check in with Warden.")
+end
+
+local function update_waypoint2_presence(flight, client, point)
+    if not point or flight.waypoint2_x == nil or flight.waypoint2_z == nil
+        or client.prompted or client.checked_in then
+        return
+    end
+    if distance_in_meters(point,
+        { x = flight.waypoint2_x, z = flight.waypoint2_z })
+        <= RECON_WAYPOINT2_PROMPT_RADIUS_IN_METERS then
+        prompt_check_in(flight, client)
+    end
+end
+
 local function observed_report_text(flight, client, site_uuid, observed, identified)
     local site = state._site_index[site_uuid]
     local report_unit
@@ -703,7 +695,7 @@ local function observed_report_text(flight, client, site_uuid, observed, identif
     local location = location_square and (location_square .. easting) or ""
     return "Warden – " .. (client.member.callsign or flight.aircraft_callsign)
         .. " – Contact " .. observed_name .. " at " .. location .. ".",
-        sector, observed_name, location
+        sector
 end
 
 local function snapshot_site_units(site_uuid, identified, observed)
@@ -763,20 +755,15 @@ local function update_site_report(flight, client, site_uuid, observed, identifie
             client.unit_name, cluster_id)
     end
     local callsign = client.member.callsign or flight.aircraft_callsign
-    local warden_line, sector, observed_name, location = observed_report_text(
+    local warden_line, sector = observed_report_text(
         flight, client, site_uuid, observed, identified)
+    local reply = callsign .. " – Warden – "
+        .. (eligible_threats and "Copy. Are you able to engage the target?" or "Report received.")
     if state._callbacks.on_report_response then
-        local reply = callsign .. " – Warden – "
-            .. (eligible_threats and "Copy. Are you able to engage the target?" or "Report received.")
         pcall(state._callbacks.on_report_response, flight.group_id, site_uuid,
             sector, warden_line, reply, client.unit_name, cluster_id)
     end
-    if recon_kicas_audio and type(recon_kicas_audio.exchange) == "function"
-        and type(recon_kicas_audio.report_lines) == "function" then
-        local first_line, second_line = recon_kicas_audio.report_lines(
-            callsign, flight.name, observed_name, location, eligible_threats == true)
-        pcall(recon_kicas_audio.exchange, first_line, second_line)
-    end
+    show_text({ client.unit_name }, warden_line, reply)
 end
 
 function recon_reporting.submit_report(group_id, unit_name, offered_key, offered_generation)
@@ -1125,7 +1112,6 @@ for _, flight_meta in ipairs(sorted_metadata(dcsRetribution.ReconReporting.Fligh
                 waypoint2_z = tonumber(flight_meta.waypoint2Z),
                 search_center_x = tonumber(flight_meta.searchCenterX),
                 search_center_z = tonumber(flight_meta.searchCenterZ),
-                frequency = tonumber(dcsRetribution.ReconReporting.audioFrequency),
                 units = members,
                 clients = {},
                 active = false,

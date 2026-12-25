@@ -35,6 +35,11 @@ def test_land_relocate_base_plugin_does_not_load_mist() -> None:
     assert not any("mist" in name.lower() for name in _base_work_order_files())
 
 
+def test_recon_reporting_loaded_before_kicas() -> None:
+    files = _base_work_order_files()
+    assert files.index("recon_reporting.lua") < files.index("kicas.lua")
+
+
 def test_land_relocate_injected_as_doscriptfile() -> None:
     mission = Mission()
     # inject_plugins only touches self.mission and self.plugin_scripts, so the
