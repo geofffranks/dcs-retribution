@@ -36,8 +36,6 @@ local function load_runtime()
                 } },
             },
             TargetedFlights = {},
-            audioFrequency = "251",
-            audioUnitName = "Warden",
         },
     }
     local env = fixture.create_environment()
@@ -62,12 +60,17 @@ local client_one = recon_reporting._flights[41].clients["Pilot One"]
 local client_two = recon_reporting._flights[41].clients["Pilot Two"]
 recon_reporting.poll()
 
--- One persistent root per flight and explicit occupied client-slot labels.
+-- One persistent root per flight and callsign-only occupied client-slot labels.
 assert(#env.roots(41) == 1 and env.roots(41)[1].label == "Warden Intel")
 assert(#env.roots(42) == 1, "each flight owns exactly one Warden root")
 local slots = env.submenus(41, "Warden Intel")
-assert(#slots == 2 and slots[1].label == "Red One (Pilot One)"
-    and slots[2].label == "Red Two (Pilot Two)")
+assert(#slots == 2 and slots[1].label == "Red One"
+    and slots[2].label == "Red Two", "client labels must contain callsigns only")
+env.assert_message("To check in, select F10 → Warden Intel → Red One → Check in with Warden.",
+    { "Pilot One" })
+env.assert_no_message("To check in, select F10 → Warden Intel → Red Two")
+env.assert_no_radio_instructions()
+assert(env.find_command(41, "Red One", "Check in with Warden"), "check-in prompt missing")
 assert(env.find_command(41, "Red One", "Report nearest enemy units (3)"),
     "nearest seed must include units within 5 NM of the seed, including another site")
 assert(not env.find_command(41, "Red One", "SA-8")
@@ -102,6 +105,7 @@ assert(not client_one.contacts["Far"])
 local stale_report = env.find_command(41, "Red One", "Report nearest")
 local report_callback = stale_report.fn
 local callback_sites = {}
+local callback_replies = {}
 recon_reporting.register_callbacks({
     on_report_submitted = function(group_id, _, site_uuid, observed, identified, unit_name)
         callback_sites[#callback_sites + 1] = {
@@ -109,12 +113,34 @@ recon_reporting.register_callbacks({
             observed = observed, identified = identified,
         }
     end,
+    on_report_response = function(_, site_uuid, _, _, reply, unit_name)
+        callback_replies[#callback_replies + 1] = {
+            site = site_uuid, unit = unit_name, reply = reply,
+        }
+    end,
 })
+local report_message_start = #env.messages + 1
 report_callback()
+env.assert_message("Warden – Red One – Contact Alpha at", { "Pilot One" }, report_message_start)
+env.assert_message("Red One – Warden – Report received.", { "Pilot One" }, report_message_start)
+env.assert_message("Warden – Red One – Contact Cross at", { "Pilot One" }, report_message_start)
+assert(#env.find_messages("Red One – Warden –", report_message_start) == 2,
+    "each submitted site should emit one targeted report/reply message")
+env.assert_no_message("Red Two – Warden", report_message_start)
+env.assert_no_radio_instructions(report_message_start)
 assert(client_one.submitted["Alpha"] and client_one.submitted["Beta"]
     and client_one.submitted["Cross"] and not client_one.submitted["Chain"],
     "cluster chained beyond 5 NM from its seed")
 assert(not client_two.submitted["Alpha"], "submission leaked to another client")
+assert(#callback_replies == 2, "report response callback count incorrect")
+local report_messages = env.find_messages("Warden – Red One – Contact", report_message_start)
+assert(#report_messages == 2, "expected two targeted report messages")
+for index, callback_reply in ipairs(callback_replies) do
+    assert(callback_reply.unit == "Pilot One", "report reply targeted wrong callback client")
+    local displayed_reply = callback_reply.reply
+    assert(string.find(report_messages[index].text, "\n" .. displayed_reply, 1, true),
+        "callback and displayed report replies differ")
+end
 assert(#callback_sites == 2 and callback_sites[1].site == SITE_A
     and callback_sites[2].site == SITE_B, "cross-site callback count/order incorrect")
 assert(callback_sites[1].observed["Alpha"] and callback_sites[1].observed["Beta"]
@@ -291,13 +317,19 @@ env.units["Pilot One"]._player = nil
 recon_reporting.poll()
 env.units["Pilot One"]._player = "One"
 recon_reporting.poll()
-local checkin_audio = #env.audio
+local checkin_message_start = #env.messages + 1
 stale_checkin()
-assert(not rejoin_client.checked_in and #env.audio == checkin_audio,
-    "pre-departure check-in fired after rejoin")
+assert(not rejoin_client.checked_in, "pre-departure check-in fired after rejoin")
+env.assert_no_message("Checking in for recon mission", checkin_message_start)
 assert(env.find_command(41, "Red One", "Check in with Warden")).fn()
-assert(rejoin_client.checked_in and #env.audio == checkin_audio + 1,
-    "current-occupancy check-in was rejected")
+assert(rejoin_client.checked_in, "current-occupancy check-in was rejected")
+env.assert_message("Warden – Red One – Checking in for recon mission site-a.",
+    { "Pilot One" }, checkin_message_start)
+env.assert_message("Red One – Warden – Cleared to proceed with mission as fragged. Happy hunting.",
+    { "Pilot One" }, checkin_message_start)
+assert(#env.find_messages("Checking in for recon mission", checkin_message_start) == 1,
+    "current check-in should emit exactly one targeted exchange")
+env.assert_no_radio_instructions(checkin_message_start)
 
 -- A previously offered contact remains submittable after its object disappears;
 -- export uses the captured position without inventing alive or health values.

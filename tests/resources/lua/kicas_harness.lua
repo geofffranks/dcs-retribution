@@ -19,7 +19,8 @@ local function load_runtime()
                 } },
             },
             Flights = {
-                { groupId = "41", name = "KICAS 1", role = "KICAS", units = {
+                { groupId = "41", name = "KICAS Flight Name",
+                    aircraftCallsign = "Different Flight Callsign", role = "KICAS", units = {
                     { name = "Client One", client = "true", callsign = "Red One" },
                     { name = "Client Two", client = "true", callsign = "Red Two" },
                     { name = "AI One", client = "false" },
@@ -77,19 +78,37 @@ end
 -- UNSAFE records no engagement, hides every other action, and requires resume.
 local env = load_runtime()
 recon_reporting.poll()
+local slots = env.submenus(41, "Warden Intel")
+assert(#slots == 2 and slots[1].label == "Red One" and slots[2].label == "Red Two",
+    "KICAS client labels must contain callsigns only")
+local first_report_message_start = #env.messages + 1
 local client_one_stale_report = report(env, "Red One")
+env.assert_message("Warden – Red One – Contact AAA One at", { "Client One" },
+    first_report_message_start)
+env.assert_message("Red One – Warden – Copy. Are you able to engage the target?",
+    { "Client One" }, first_report_message_start)
+env.assert_no_message("Red Two – Warden", first_report_message_start)
+env.assert_no_radio_instructions(first_report_message_start)
 assert(workflow("Client One").phase == "clearance")
 assert(#workflow("Client One").targets == 2, "identified eligible threats missing")
 assert_only(env, "Red One", { "SAFE", "UNSAFE" })
 assert(not env.find_command(41, "Red One", "Report nearest"))
 local stale_safe = env.find_command(41, "Red One", "SAFE").fn
+local unsafe_message_start = #env.messages + 1
 env.click(41, "Red One", "UNSAFE")
+local unsafe_message = env.assert_message("Negative, Warden.", { "Client One" },
+    unsafe_message_start)
+assert(unsafe_message.text == "Negative, Warden.\n"
+    .. "Copy that, we will follow up later.")
 assert(workflow("Client One").clearance == "unsafe"
     and workflow("Client One").engagement == "none")
 assert(#env.tasks == 0)
 assert_only(env, "Red One", { "Resume mission" })
+local stale_safe_message_start = #env.messages + 1
 stale_safe()
 assert(workflow("Client One").phase == "resume", "stale SAFE changed UNSAFE workflow")
+env.assert_no_message("Affirmative, Warden.", stale_safe_message_start)
+env.assert_no_message("Cleared to engage", stale_safe_message_start)
 env.click(41, "Red One", "Resume mission")
 assert(workflow("Client One") == nil)
 assert(env.find_command(41, "Red One", "Report nearest"), "resume did not offer next cluster")
@@ -137,7 +156,14 @@ env = load_runtime()
 env.units["Client Two"]._player = nil -- vacated client slot is currently AI
 recon_reporting.poll()
 report(env, "Red One")
+local safe_message_start = #env.messages + 1
 env.click(41, "Red One", "SAFE")
+local safe_message = env.assert_message("Affirmative, Warden.", { "Client One" },
+    safe_message_start)
+assert(safe_message.text == "Affirmative, Warden.\n"
+    .. "Cleared to engage threats at your discretion.")
+env.assert_no_message("Red Two – Warden", safe_message_start)
+env.assert_no_radio_instructions(safe_message_start)
 assert_only(env, "Red One", { "Engage wingmen on reported cluster" })
 local stale_engage = env.find_command(41, "Red One", "Engage wingmen").fn
 env.click(41, "Red One", "Engage wingmen")
@@ -191,7 +217,9 @@ assert(workflow("Client Two") == nil and kicas._flights[41].attack ~= nil)
 local attack_flags = {}
 for flag in pairs(flags) do attack_flags[#attack_flags + 1] = flag end
 local stale_recall = env.find_command(41, "Red One", "Recall wingmen").fn
+local recall_message_start = #env.messages + 1
 env.click(41, "Red One", "Recall wingmen")
+env.assert_no_message("Targets destroyed", recall_message_start)
 assert(kicas._flights[41].attack == nil)
 assert(workflow("Client One").phase == "complete"
     and workflow("Client One").engagement == "ended")
@@ -225,15 +253,23 @@ dead_events[#dead_events + 1] = "AAA One"
 kicas.tick()
 assert(kicas._flights[41].attack ~= nil, "partial target loss falsely completed cluster")
 dead_events[#dead_events + 1] = "SAM Two"
+local completion_message_start = #env.messages + 1
 kicas.tick()
 assert(kicas._flights[41].attack == nil)
 assert(workflow("Client One").phase == "complete"
     and workflow("Client One").engagement == "complete")
 assert_only(env, "Red One", { "Attack complete, resuming mission" })
 for flag in pairs(active_flags) do assert(env.flags[flag] == true) end
-local audio_count = #env.audio
+local destruction_message = env.assert_message("Targets destroyed, resuming search.",
+    { "Client One" }, completion_message_start)
+assert(destruction_message.text == "Warden – Red One – Targets destroyed, resuming search.\n"
+    .. "Red One – Warden – Copy, good work KICAS Flight Name.")
+assert(#env.find_messages("Targets destroyed", completion_message_start) == 1,
+    "confirmed destruction should emit one targeted exchange")
+env.assert_no_radio_instructions(completion_message_start)
+local idle_message_start = #env.messages + 1
 kicas.tick()
-assert(#env.audio == audio_count, "idle tick duplicated completion audio")
+env.assert_no_message("Targets destroyed", idle_message_start)
 env.click(41, "Red One", "Attack complete")
 assert(workflow("Client One") == nil)
 
@@ -255,7 +291,9 @@ for _, name in ipairs({ "AI One", "AI Two", "Client Two" }) do
         { count = 2, desc = { category = 4, missileCategory = 10 } }, -- AAM excluded
     }
 end
+local winchester_message_start = #env.messages + 1
 kicas.tick()
+env.assert_no_message("Targets destroyed", winchester_message_start)
 assert(kicas._flights[41].attack == nil)
 assert_only(env, "Red One", { "Winchester, resuming mission" })
 for _, flag in ipairs(winchester_flags) do assert(env.flags[flag] == true) end
@@ -277,7 +315,9 @@ end
 local native_tasks = #env.units["AI One"]._controller.tasks
 env.units["AI One"]._player = "Human took control"
 env.units["Client Two"]._exists = false
+local loss_message_start = #env.messages + 1
 kicas.tick()
+env.assert_no_message("Targets destroyed", loss_message_start)
 assert(kicas._flights[41].attack == nil)
 assert(#env.units["AI One"]._controller.tasks == native_tasks, "native task stack mutated")
 for flag in pairs(loss_flags) do assert(env.flags[flag] == true) end
@@ -294,7 +334,9 @@ end
 recon_reporting.poll()
 report(env, "Red One")
 env.click(41, "Red One", "SAFE")
+local task_failure_message_start = #env.messages + 1
 env.click(41, "Red One", "Engage wingmen")
+env.assert_no_message("Targets destroyed", task_failure_message_start)
 assert(#env.tasks == 2, "fixture should fail on second AI member after two pushes")
 assert(kicas._flights[41].attack == nil)
 assert(workflow("Client One").phase == "resume")
@@ -357,8 +399,10 @@ local departure_flags = {}
 for _, pushed in ipairs(env.tasks) do
     departure_flags[pushed.task.params.stopCondition.userFlag] = true
 end
+local departure_message_start = #env.messages + 1
 env.units["Client One"]._player = nil
 recon_reporting.poll()
+env.assert_no_message("Targets destroyed", departure_message_start)
 assert(kicas._flights[41].attack == nil
     and workflow("Client One").phase == "complete",
     "client departure left an active shared attack")
@@ -391,13 +435,13 @@ assert(kicas._flights[41].attack ~= nil, "live static falsely completed attack")
 assert(workflow("Client One").phase == "active")
 -- Losing every target handle without death evidence ends safely, not as a kill.
 env.static_objects["Static Threat"]._exists = false
-local unresolved_audio = #env.audio
+local unresolved_message_start = #env.messages + 1
 kicas.tick()
 assert(kicas._flights[41].attack == nil
     and workflow("Client One").engagement == "ended"
-    and workflow("Client One").resume_label == "Attack ended, resuming mission"
-    and #env.audio == unresolved_audio,
-    "unresolved static was treated as confirmed destruction")
+    and workflow("Client One").resume_label == "Attack ended, resuming mission",
+    "unresolved static did not end safely")
+env.assert_no_message("Targets destroyed", unresolved_message_start)
 
 -- All ordinary Unit handles can disappear without any death event as well.
 env = load_runtime()
@@ -409,12 +453,12 @@ env.click(41, "Red One", "SAFE")
 env.click(41, "Red One", "Engage wingmen")
 env.units["AAA One"]._exists = false
 env.units["SAM Two"]._exists = false
-local removed_audio = #env.audio
+local removed_message_start = #env.messages + 1
 kicas.tick()
 assert(#dead_events == 0 and kicas._flights[41].attack == nil
-    and workflow("Client One").engagement == "ended"
-    and #env.audio == removed_audio,
-    "all handles removed without death events falsely completed the attack")
+    and workflow("Client One").engagement == "ended",
+    "all handles removed without death events did not end safely")
+env.assert_no_message("Targets destroyed", removed_message_start)
 
 -- A verified zero-life state is authoritative even if the event stream is absent.
 env = load_runtime()
@@ -426,12 +470,13 @@ env.click(41, "Red One", "SAFE")
 env.click(41, "Red One", "Engage wingmen")
 env.units["AAA One"]._life = 0
 env.units["SAM Two"]._life = 0
-local zero_life_audio = #env.audio
+local zero_life_message_start = #env.messages + 1
 kicas.tick()
 assert(kicas._flights[41].attack == nil
-    and workflow("Client One").engagement == "complete"
-    and #env.audio == zero_life_audio + 1,
+    and workflow("Client One").engagement == "complete",
     "verified zero-life targets did not complete the attack")
+env.assert_message("Targets destroyed, resuming search.", { "Client One" },
+    zero_life_message_start)
 
 -- Every captured KICAS action is invalid across departure/rejoin, while the
 -- client's persisted workflow remains available to the new occupancy generation.
@@ -448,7 +493,6 @@ env.click(41, "Red One", "Recall wingmen")
 local rejoin_resume = env.find_command(41, "Red One", "Attack ended").fn
 local persisted_workflow = workflow("Client One")
 local rejoin_task_count = #env.tasks
-local rejoin_audio_count = #env.audio
 env.units["Client One"]._player = nil
 recon_reporting.poll()
 env.units["Client One"]._player = "One"
@@ -457,12 +501,16 @@ recon_reporting.poll()
 -- its old callback; phase checks alone must not be what rejects the stale click.
 persisted_workflow.phase = "clearance"
 persisted_workflow.clearance = nil
+local stale_safe_message_start = #env.messages + 1
 rejoin_safe()
-assert(persisted_workflow.phase == "clearance" and persisted_workflow.clearance == nil
-    and #env.audio == rejoin_audio_count, "stale SAFE fired after rejoin")
+assert(persisted_workflow.phase == "clearance" and persisted_workflow.clearance == nil,
+    "stale SAFE fired after rejoin")
+env.assert_no_message("Affirmative, Warden.", stale_safe_message_start)
+local stale_unsafe_message_start = #env.messages + 1
 rejoin_unsafe()
-assert(persisted_workflow.phase == "clearance" and persisted_workflow.clearance == nil
-    and #env.audio == rejoin_audio_count, "stale UNSAFE fired after rejoin")
+assert(persisted_workflow.phase == "clearance" and persisted_workflow.clearance == nil,
+    "stale UNSAFE fired after rejoin")
+env.assert_no_message("Negative, Warden.", stale_unsafe_message_start)
 persisted_workflow.phase = "safe"
 rejoin_engage()
 assert(persisted_workflow.phase == "safe" and kicas._flights[41].attack == nil
@@ -473,17 +521,18 @@ recon_reporting.refresh_menus(41)
 env.click(41, "Red One", "Engage wingmen")
 assert(persisted_workflow.phase == "active" and kicas._flights[41].attack ~= nil)
 rejoin_task_count = #env.tasks
-rejoin_audio_count = #env.audio
 rejoin_recall()
 assert(persisted_workflow.phase == "active" and kicas._flights[41].attack ~= nil
     and #env.tasks == rejoin_task_count, "stale recall fired after rejoin")
+local current_recall_message_start = #env.messages + 1
 env.click(41, "Red One", "Recall wingmen")
+env.assert_no_message("Targets destroyed", current_recall_message_start)
 assert(persisted_workflow.phase == "complete" and kicas._flights[41].attack == nil)
 rejoin_resume()
 assert(workflow("Client One") == persisted_workflow
     and persisted_workflow.phase == "complete"
     and persisted_workflow.engagement == "ended"
-    and #env.tasks == rejoin_task_count and #env.audio == rejoin_audio_count,
+    and #env.tasks == rejoin_task_count,
     "stale resume cleared the post-rejoin workflow")
 
 -- Store classification retains rockets/bombs/non-AAM missiles and excludes
@@ -498,12 +547,25 @@ ammo_unit._ammo = {
 }
 assert(kicas._test_relevant_ground_stores(ammo_unit) == 5)
 
--- Collateral/reprimand entry points remain safe and collateral audio is once.
-local collateral_audio = #env.audio
+-- Collateral is a once-only targeted exchange; reprimand remains separate.
+local collateral_message_start = #env.messages + 1
 kicas.on_collateral(41)
 kicas.on_collateral(41)
-assert(#env.audio == collateral_audio + 1)
+local collateral_messages = env.find_messages("Collateral damage incurred.",
+    collateral_message_start)
+assert(#collateral_messages == 1, "collateral text was not emitted exactly once")
+local collateral_message = env.assert_message("Collateral damage incurred.",
+    { "Client One", "Client Two" }, collateral_message_start)
+assert(collateral_message.text == "KICAS Flight Name – Warden – Abort! Abort! "
+    .. "Collateral damage incurred.\nWarden – Red One – Copy – aborting targets.")
+env.assert_no_radio_instructions(collateral_message_start)
+local reprimand_message_start = #env.messages + 1
 kicas.reprimand(41)
-assert(#env.messages > 0)
+local reprimand_message = env.assert_message(
+    "Your coalition forfeits all income for this turn.",
+    { "Client One", "Client Two" }, reprimand_message_start, 10)
+assert(reprimand_message.text == "Your coalition forfeits all income for this turn.")
+assert(#env.find_messages("Collateral damage incurred.", reprimand_message_start) == 0,
+    "reprimand repeated collateral text")
 
 print("KICAS-HARNESS-OK")

@@ -29,6 +29,11 @@ def test_land_relocate_loaded_after_mist() -> None:
     assert files.index("land_relocate.lua") > files.index("mist_4_5_126.lua")
 
 
+def test_recon_reporting_loaded_before_kicas() -> None:
+    files = _base_work_order_files()
+    assert files.index("recon_reporting.lua") < files.index("kicas.lua")
+
+
 def test_land_relocate_injected_as_doscriptfile() -> None:
     mission = Mission()
     # inject_plugins only touches self.mission and self.plugin_scripts, so the

@@ -14,16 +14,6 @@ if not dcsRetribution or type(dcsRetribution.ReconReporting) ~= "table" then
 end
 
 KICAS_ELIGIBLE_THREAT_CLASSES = { AAA = true, SAM = true, ARMOR = true }
-KICAS_AUDIO_PHRASES = {
-    clearance_prompt = true,
-    clearance_safe = true,
-    clearance_unsafe = true,
-    attack_ordered = true,
-    recall = true,
-    attack_complete = true,
-    winchester = true,
-    wingmen_lost = true,
-}
 
 kicas = {
     _flights = {},
@@ -34,8 +24,8 @@ kicas = {
     _unit_metadata = {},
     _dead_seen = { dead_events = 0, crash_events = 0, unit_lost_events = 0, kill_events = 0 },
     _dead_names = {},
-    _audio = nil,
     _flag_counter = 0,
+    _text_display_time = 20,
 }
 
 local state = kicas
@@ -195,6 +185,30 @@ local function first_occupied_callsign(flight)
     return callsign_for(flight, names[1])
 end
 
+local function show_text(unit_names, first_line, second_line)
+    if #unit_names == 0 or not mist or not mist.message
+        or type(mist.message.add) ~= "function" then
+        return
+    end
+    local text = first_line
+    if type(second_line) == "string" and second_line ~= "" then
+        text = text .. "\n" .. second_line
+    end
+    pcall(mist.message.add, {
+        text = text,
+        displayTime = state._text_display_time,
+        msgFor = { units = unit_names },
+    })
+end
+
+local function show_clearance(unit_name, affirmative)
+    local acknowledgement = affirmative and "Affirmative, Warden." or "Negative, Warden."
+    local reply = affirmative
+        and "Cleared to engage threats at your discretion."
+        or "Copy that, we will follow up later."
+    show_text({ unit_name }, acknowledgement, reply)
+end
+
 -- Death evidence and stores ----------------------------------------------------
 
 local event_arrays = { "dead_events", "crash_events", "unit_lost_events", "kill_events" }
@@ -268,31 +282,6 @@ local function relevant_ground_stores(unit)
 end
 
 kicas._test_relevant_ground_stores = relevant_ground_stores
-
--- Audio ------------------------------------------------------------------------
-
-local function play_audio(first, second)
-    if type(state._audio) == "function" and first and second then
-        pcall(state._audio, first, second)
-    end
-end
-
-local function audio_lines(builder, ...)
-    if type(recon_kicas_audio) ~= "table"
-        or type(recon_kicas_audio[builder]) ~= "function" then
-        return nil, nil
-    end
-    return recon_kicas_audio[builder](...)
-end
-
-function kicas.register_audio(fn)
-    if type(fn) == "function" then state._audio = fn end
-end
-
-local function clearance_audio(flight, unit_name, affirmative)
-    local first, second = audio_lines("clearance_lines", callsign_for(flight, unit_name), affirmative)
-    play_audio(first, second)
-end
 
 function kicas.reprimand(group_id)
     local flight = state._flights[tonumber(group_id)]
@@ -484,9 +473,10 @@ local function finish_attack(flight, label, successful)
         recon_client.workflow.engagement = successful and "complete" or "ended"
     end
     if successful then
-        local first, second = audio_lines("destruction_lines",
-            attack.aircraft_callsign, flight.name)
-        play_audio(first, second)
+        local callsign = attack.aircraft_callsign or callsign_for(flight, attack.client)
+        show_text(flight_player_units(flight),
+            "Warden – " .. callsign .. " – Targets destroyed, resuming search.",
+            callsign .. " – Warden – Copy, good work " .. flight.name .. ".")
     end
 end
 
@@ -558,7 +548,7 @@ function kicas.on_safe_pressed(group_id, unit_name, cluster_id)
     end
     workflow.phase = "safe"
     workflow.clearance = "safe"
-    clearance_audio(flight, unit_name, true)
+    show_clearance(unit_name, true)
     refresh_menus(flight.group_id)
 end
 
@@ -571,7 +561,7 @@ function kicas.on_unsafe_pressed(group_id, unit_name, cluster_id)
     workflow.clearance = "unsafe"
     workflow.engagement = "none"
     workflow.resume_label = "Resume mission"
-    clearance_audio(flight, unit_name, false)
+    show_clearance(unit_name, false)
     refresh_menus(flight.group_id)
 end
 
@@ -640,8 +630,9 @@ function kicas.on_collateral(group_id)
     local flight = state._flights[tonumber(group_id)]
     if not flight or flight.collateral_reported then return end
     flight.collateral_reported = true
-    local first, second = audio_lines("collateral_lines", flight.name, first_occupied_callsign(flight))
-    play_audio(first, second)
+    show_text(flight_player_units(flight),
+        flight.name .. " – Warden – Abort! Abort! Collateral damage incurred.",
+        "Warden – " .. first_occupied_callsign(flight) .. " – Copy – aborting targets.")
 end
 
 local function abandon_attack(flight, unit_name)
@@ -777,9 +768,4 @@ if type(recon_reporting) == "table"
         is_reporting_blocked = is_reporting_blocked,
         client_menu_entries = client_menu_entries,
     })
-end
-
-if type(recon_kicas_audio) == "table"
-    and type(recon_kicas_audio.exchange) == "function" then
-    kicas.register_audio(recon_kicas_audio.exchange)
 end
