@@ -71,8 +71,7 @@ assert(kicas._unit_threat["Building observed"] == nil)
 assert(kicas._unit_ids["AAA observed"] == 101)
 
 recon_reporting.poll()
-assert(#env.roots(41) == 1 and env.roots(41)[1].label == "Warden Intel")
-assert(#env.submenus(41, "Warden Intel") == 1)
+assert(#env.roots(41) == 1 and env.roots(41)[1].label == "Warden Intel - Recon KICAS-1")
 local report = assert(env.find_command(41, "Recon KICAS-1", "Report nearest"),
     "integrated report missing")
 assert(string.find(report.label, "(5)", 1, true), "unexpected integrated cluster: " .. report.label)

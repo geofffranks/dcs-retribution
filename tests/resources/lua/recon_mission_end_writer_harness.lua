@@ -108,9 +108,8 @@ missionCommands = {
         menu_adds = menu_adds + 1
         local command = { group = group, label = label, callback = callback }
         local slot = submenu_labels[parent]
-        local root = slot and submenu_parents[parent]
-        if slot and string.find(slot, "Recon 1%-1", 1, false) and root
-            and submenu_labels[root] == "Warden Intel"
+        if slot and string.find(slot, "Warden Intel - Recon 1-1", 1, true)
+            and submenu_parents[parent] == nil
             and string.find(label, "Report nearest enemy units", 1, true) then
             report_command = command
         end

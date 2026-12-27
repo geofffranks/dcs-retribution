@@ -1,8 +1,8 @@
 -- Per-client Recon contact reporting and site-UUID campaign export.
 --
 -- DCS group commands do not identify the human who selected them. Each flight
--- therefore has one persistent "Warden Intel" root with an explicitly labeled
--- submenu for every occupied client slot. Contacts, submitted units, check-in,
+-- therefore has an explicitly labeled "Warden Intel" root for every occupied
+-- client slot. Contacts, submitted units, check-in,
 -- and workflow state belong to that selected client, never to the whole flight.
 -- AI-wingman detections are attributed only when exactly one client is occupied;
 -- with multiple occupants their owner is ambiguous, so they are not copied.
@@ -384,7 +384,6 @@ end
 
 -- Persistent shared menu tree --------------------------------------------------
 
-local menu_roots = {}       -- group id -> root token
 local menu_clients = {}     -- group id -> unit name -> menu record
 
 local function remove_commands(client_menu)
@@ -408,26 +407,9 @@ local function remove_flight_menu(group_id)
         remove_client_menu(group_id, unit_name)
     end
     menu_clients[group_id] = nil
-    local root = menu_roots[group_id]
-    if root ~= nil then
-        pcall(missionCommands.removeItemForGroup, group_id, root)
-        menu_roots[group_id] = nil
-    end
-end
-
-local function ensure_flight_root(flight)
-    if menu_roots[flight.group_id] ~= nil then return menu_roots[flight.group_id] end
-    local ok, root = pcall(missionCommands.addSubMenuForGroup,
-        flight.group_id, "Warden Intel")
-    if not ok or root == nil then return nil end
-    menu_roots[flight.group_id] = root
-    menu_clients[flight.group_id] = {}
-    return root
 end
 
 local function ensure_client_menu(flight, client)
-    local root = ensure_flight_root(flight)
-    if not root then return nil end
     menu_clients[flight.group_id] = menu_clients[flight.group_id] or {}
     local by_client = menu_clients[flight.group_id]
     local existing = by_client[client.unit_name]
@@ -435,7 +417,7 @@ local function ensure_client_menu(flight, client)
     if existing and existing.label == label then return existing end
     if existing then remove_client_menu(flight.group_id, client.unit_name) end
     local ok, token = pcall(missionCommands.addSubMenuForGroup,
-        flight.group_id, label, root)
+        flight.group_id, "Warden Intel - " .. label)
     if not ok or token == nil then return nil end
     local client_menu = {
         group_id = flight.group_id,
@@ -659,7 +641,7 @@ local function prompt_check_in(flight, client)
     if client.prompted or client.checked_in then return end
     client.prompted = true
     show_text({ client.unit_name },
-        "To check in, select F10 → Warden Intel → "
+        "To check in, select F10 → Warden Intel - "
             .. client_label(client) .. " → Check in with Warden.")
 end
 

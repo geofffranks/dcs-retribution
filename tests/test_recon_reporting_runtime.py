@@ -220,10 +220,10 @@ def test_waypoint_prompt_boundary_copy_duration_and_f10(
     assert waypoint["boundary_messages"] == 1
     assert waypoint["repeated_messages"] == 1
     assert waypoint["boundary_text"] == (
-        "To check in, select F10 → Warden Intel → Red One → Check in with Warden."
+        "To check in, select F10 → Warden Intel - Red One → Check in with Warden."
     )
     assert waypoint["boundary_labels"] == ["Check in with Warden"]
-    assert waypoint["boundary_slot_label"] == "Red One"
+    assert waypoint["boundary_slot_label"] == "Warden Intel - Red One"
     assert waypoint["checked_in_labels"] in ([], {})
     assert waypoint["checked_in_messages"] == 2
     assert waypoint["checkin_text"] == (
