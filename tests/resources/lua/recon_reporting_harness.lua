@@ -60,15 +60,14 @@ local client_one = recon_reporting._flights[41].clients["Pilot One"]
 local client_two = recon_reporting._flights[41].clients["Pilot Two"]
 recon_reporting.poll()
 
--- One persistent root per flight and callsign-only occupied client-slot labels.
-assert(#env.roots(41) == 1 and env.roots(41)[1].label == "Warden Intel")
-assert(#env.roots(42) == 1, "each flight owns exactly one Warden root")
-local slots = env.submenus(41, "Warden Intel")
-assert(#slots == 2 and slots[1].label == "Red One"
-    and slots[2].label == "Red Two", "client labels must contain callsigns only")
-env.assert_message("To check in, select F10 → Warden Intel → Red One → Check in with Warden.",
+-- Each occupied client has a persistent top-level menu labeled with its callsign.
+local slots = env.roots(41)
+assert(#slots == 2 and slots[1].label == "Warden Intel - Red One"
+    and slots[2].label == "Warden Intel - Red Two", "client roots must include callsigns")
+assert(#env.roots(42) == 1, "the other flight must have its own Warden root")
+env.assert_message("To check in, select F10 → Warden Intel - Red One → Check in with Warden.",
     { "Pilot One" })
-env.assert_no_message("To check in, select F10 → Warden Intel → Red Two")
+env.assert_no_message("To check in, select F10 → Warden Intel - Red Two")
 env.assert_no_radio_instructions()
 assert(env.find_command(41, "Red One", "Check in with Warden"), "check-in prompt missing")
 assert(env.find_command(41, "Red One", "Report nearest enemy units (3)"),
@@ -282,14 +281,14 @@ local two = recon_reporting._flights[41].clients["Pilot Two"]
 local departed_callback = env.find_command(41, "Red One", "Report nearest").fn
 env.units["Pilot One"]._player = nil
 recon_reporting.poll()
-assert(not one.active and two.active and #env.submenus(41, "Warden Intel") == 1)
-assert(#env.roots(41) == 1, "one client's departure removed the flight root")
+assert(not one.active and two.active and #env.roots(41) == 1)
+assert(env.roots(41)[1].label == "Warden Intel - Red Two", "departure removed the wrong root")
 departed_callback()
 assert(not one.submitted["Alpha"])
 env.units["Pilot One"]._player = "One"
 env.units["Chain"]._point = { x = 60000, y = 0, z = 0 }
 recon_reporting.poll()
-assert(one.active and #env.submenus(41, "Warden Intel") == 2)
+assert(one.active and #env.roots(41) == 2)
 departed_callback()
 assert(not one.submitted["Alpha"], "pre-departure report fired after rejoin")
 
@@ -447,7 +446,7 @@ recon_reporting.register_callbacks({
 })
 recon_reporting.poll()
 assert(env.find_command(41, "Red One", "Report nearest")).fn()
-assert(reentered and #env.roots(41) == 1 and #env.submenus(41, "Warden Intel") == 2,
+assert(reentered and #env.roots(41) == 2,
     "reentrant menu refresh corrupted the persistent menu tree")
 assert(env.find_command(41, "Red One", "Report nearest"),
     "reentrant refresh lost the next report offer")

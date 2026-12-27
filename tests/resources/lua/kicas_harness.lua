@@ -78,9 +78,9 @@ end
 -- UNSAFE records no engagement, hides every other action, and requires resume.
 local env = load_runtime()
 recon_reporting.poll()
-local slots = env.submenus(41, "Warden Intel")
-assert(#slots == 2 and slots[1].label == "Red One" and slots[2].label == "Red Two",
-    "KICAS client labels must contain callsigns only")
+local slots = env.roots(41)
+assert(#slots == 2 and slots[1].label == "Warden Intel - Red One"
+    and slots[2].label == "Warden Intel - Red Two", "KICAS client roots must include callsigns")
 local first_report_message_start = #env.messages + 1
 local client_one_stale_report = report(env, "Red One")
 env.assert_message("Warden – Red One – Contact AAA One at", { "Client One" },

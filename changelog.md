@@ -7,6 +7,7 @@
 * **[Missions]** Recon/KICAS reporting now excludes neutral sites, supports static contacts, rejects stale menu callbacks after a client slot is reused, and no longer treats disappeared attack targets as confirmed destroyed.
 
 ## Features/Improvements
+* **[Missions]** Recon/KICAS pilots now have separate top-level F10 Warden Intel menus labeled with their aircraft callsigns, eliminating the extra submenu.
 * **[Missions]** Recon/KICAS reporting now offers the nearest unreported contact cluster with generic labels and independent occupied-client-slot menus. KICAS uses an explicit report, SAFE/UNSAFE, optional wingman engagement, and resume sequence without per-threat commands.
 * **[Missions]** New Recon search areas are 50×50 NM and new KICAS search areas are 30×30 NM; existing saved search areas keep their original dimensions.
 * **[Missions]** The scripted Recon/KICAS reporting controller is called Warden, so pilots can distinguish it from native AWACS Overlord. F10 > Warden Intel and Warden Strike menus, check-in prompts, targeted on-screen reports and replies, and the KICAS "Warden reprimand" in the debriefing window use the new callsign; Recon/KICAS radio audio, its dedicated relay and frequency presets, and radio-tuning instructions have been removed.
